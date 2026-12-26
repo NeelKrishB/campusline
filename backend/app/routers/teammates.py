@@ -472,6 +472,7 @@ def join_accepted_teammate(
             if target_l:
                 target_l.team_id = team.id
                 target_l.is_active = False
+            db.flush()
 
     active_members = db.scalars(
         select(TeamMember).where(TeamMember.team_id == team.id, TeamMember.status == "active")

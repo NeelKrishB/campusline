@@ -1,8 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -67,3 +70,21 @@ app.include_router(student_hub.router)
 @app.get("/api/health")
 def health():
     return {"status": "ok", "app": "CampusLine", "dev_mode": settings.DEV_MODE}
+
+
+# Serve the exported Expo Web SPA automatically when mobile/dist is present
+WEB_DIST = Path(__file__).resolve().parents[2] / "mobile" / "dist"
+if WEB_DIST.exists() and (WEB_DIST / "index.html").exists():
+    assets_dir = WEB_DIST / "_expo"
+    if assets_dir.exists():
+        app.mount("/_expo", StaticFiles(directory=str(assets_dir)), name="expo_assets")
+    static_assets = WEB_DIST / "assets"
+    if static_assets.exists():
+        app.mount("/assets", StaticFiles(directory=str(static_assets)), name="web_assets")
+
+    @app.get("/{full_path:path}")
+    def serve_web_spa(full_path: str):
+        target = WEB_DIST / full_path
+        if full_path and target.is_file():
+            return FileResponse(str(target))
+        return FileResponse(str(WEB_DIST / "index.html"))

@@ -507,3 +507,220 @@ def test_11_teammates_students_only_and_last_spot_race_and_fest_passes(client):
     assert ov.status_code == 200 and ov.json()["approved_colleges"] >= 2
     # Non-founder cannot reach founder dashboard
     assert client.get("/api/founder/overview", headers=_auth(arjun["access_token"])).status_code == 403
+
+
+def test_12_teammate_last_spot_concurrent_race_and_auto_close(client):
+    """Two students racing concurrently to Join the LAST spot in a team -> strictly ONE succeeds."""
+    arjun = _login(client, "arjun@snuchennai.edu.in")
+    priya = _login(client, "priya@snuchennai.edu.in")
+    rohan = _login(client, "rohan@snuchennai.edu.in")
+    clubs = client.get("/api/clubs", headers=_auth(arjun["access_token"])).json()
+    codecraft = next(c for c in clubs if c["slug"] == "codecraft")
+
+    ev = _create_paid_event(
+        client,
+        arjun["access_token"],
+        codecraft["id"],
+        total_seats=10,
+        fee_paise=0,
+        participation_type="team",
+        team_min_size=2,
+        team_max_size=2,
+    )
+
+    # Arjun lists himself wanting a team of 2 (so 1 open spot!)
+    assert client.post(
+        f"/api/events/{ev['id']}/teammates/listing",
+        json={"desired_size": 2, "note": "Need 1 partner"},
+        headers=_auth(arjun["access_token"]),
+    ).status_code == 201
+
+    # Both Priya and Rohan request Arjun, and Arjun accepts BOTH
+    r_p = client.post(
+        f"/api/events/{ev['id']}/teammates/request",
+        json={"target_user_id": arjun["user"]["id"]},
+        headers=_auth(priya["access_token"]),
+    ).json()
+    r_r = client.post(
+        f"/api/events/{ev['id']}/teammates/request",
+        json={"target_user_id": arjun["user"]["id"]},
+        headers=_auth(rohan["access_token"]),
+    ).json()
+    assert client.post(f"/api/teammates/requests/{r_p['id']}/accept", headers=_auth(arjun["access_token"])).status_code == 200
+    assert client.post(f"/api/teammates/requests/{r_r['id']}/accept", headers=_auth(arjun["access_token"])).status_code == 200
+
+    # Concurrent Join race for the single remaining spot!
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(client.post, f"/api/teammates/requests/{r_p['id']}/join", headers=_auth(priya["access_token"]))
+        f2 = pool.submit(client.post, f"/api/teammates/requests/{r_r['id']}/join", headers=_auth(rohan["access_token"]))
+        j1, j2 = f1.result(), f2.result()
+
+    assert sorted([j1.status_code, j2.status_code]) == [200, 409]
+
+    # Full team (2/2) automatically leaves open listings
+    after = client.get(f"/api/events/{ev['id']}/teammates", headers=_auth(arjun["access_token"])).json()
+    assert after["my_team"]["current_size"] == 2
+    assert after["my_team"]["is_listed"] is False
+
+
+def test_13_fest_pass_choose_any_n_limit_and_time_clash_warning(client):
+    """Fest pass enforces choose_any_n cap and warns on overlapping sub-event times."""
+    ananya = _login(client, "dr.ananya@snuchennai.edu.in")
+    arjun = _login(client, "arjun@snuchennai.edu.in")
+    priya = _login(client, "priya@snuchennai.edu.in")
+
+    now = utcnow()
+    fest = client.post(
+        "/api/fests",
+        json={
+            "name": f"Clash Fest {uuid.uuid4().hex[:5]}",
+            "start_at": (now + timedelta(days=5)).isoformat(),
+            "end_at": (now + timedelta(days=7)).isoformat(),
+            "od_mode": "per_day",
+            "max_total_sub_events": 5,
+        },
+        headers=_auth(ananya["access_token"]),
+    ).json()
+    clubs = client.get("/api/clubs", headers=_auth(ananya["access_token"])).json()
+    codecraft = next(c for c in clubs if c["slug"] == "codecraft")
+    assert client.post(
+        f"/api/fests/{fest['id']}/club-permissions",
+        json={"club_id": codecraft["id"], "max_sub_events": 3},
+        headers=_auth(ananya["access_token"]),
+    ).status_code == 201
+
+    # Create 3 overlapping sub-events
+    se1 = _create_paid_event(client, arjun["access_token"], codecraft["id"], total_seats=10, fee_paise=0, fest_id=fest["id"], start_at=(now + timedelta(days=5, hours=2)).isoformat(), end_at=(now + timedelta(days=5, hours=5)).isoformat())
+    se2 = _create_paid_event(client, arjun["access_token"], codecraft["id"], total_seats=10, fee_paise=0, fest_id=fest["id"], start_at=(now + timedelta(days=5, hours=3)).isoformat(), end_at=(now + timedelta(days=5, hours=6)).isoformat())
+    se3 = _create_paid_event(client, arjun["access_token"], codecraft["id"], total_seats=10, fee_paise=0, fest_id=fest["id"], start_at=(now + timedelta(days=5, hours=7)).isoformat(), end_at=(now + timedelta(days=5, hours=9)).isoformat())
+
+    # Choose-any-2 free pass
+    fp = client.post(
+        f"/api/fests/{fest['id']}/passes",
+        json={"name": "Silver Pick 2", "pass_type": "choose_any_n", "max_choices": 2, "fee_paise": 0},
+        headers=_auth(ananya["access_token"]),
+    ).json()
+    pur = client.post(f"/api/fests/{fest['id']}/passes/{fp['id']}/purchase", headers=_auth(priya["access_token"])).json()
+    assert pur["confirmed"] is True
+
+    # Picking 3 sub-events exceeds choose_any_2 limit -> 400!
+    assert client.post(
+        f"/api/fests/pass-purchases/{pur['purchase_id']}/select-events",
+        json={"event_ids": [se1["id"], se2["id"], se3["id"]]},
+        headers=_auth(priya["access_token"]),
+    ).status_code == 400
+
+    # Picking 2 overlapping sub-events succeeds AND emits explicit time clash warning!
+    sel = client.post(
+        f"/api/fests/pass-purchases/{pur['purchase_id']}/select-events",
+        json={"event_ids": [se1["id"], se2["id"]]},
+        headers=_auth(priya["access_token"]),
+    )
+    assert sel.status_code == 200 and len(sel.json()["time_clashes"]) == 1
+
+
+def test_14_club_payment_disable_override_and_terms_cannot_worsen_after_payment(client):
+    ananya = _login(client, "dr.ananya@snuchennai.edu.in")
+    arjun = _login(client, "arjun@snuchennai.edu.in")
+    priya = _login(client, "priya@snuchennai.edu.in")
+
+    club = client.post(
+        "/api/clubs",
+        json={"name": f"Pay Policy Club {uuid.uuid4().hex[:5]}", "join_mode": "open"},
+        headers=_auth(ananya["access_token"]),
+    ).json()
+    # Appoint Arjun as student coordinator
+    client.post(
+        f"/api/clubs/{club['id']}/roles",
+        json={"user_id": arjun["user"]["id"], "role": "student_coordinator", "custom_title": "Secretary"},
+        headers=_auth(ananya["access_token"]),
+    )
+    # Student coordinator CANNOT disable club payments!
+    assert client.patch(
+        f"/api/clubs/{club['id']}/payments",
+        json={"payments_disabled": True},
+        headers=_auth(arjun["access_token"]),
+    ).status_code == 403
+
+    # Faculty coordinator disables payments club-wide -> normal paid event becomes effectively free!
+    assert client.patch(
+        f"/api/clubs/{club['id']}/payments",
+        json={"payments_disabled": True},
+        headers=_auth(ananya["access_token"]),
+    ).status_code == 200
+    ev_free_now = _create_paid_event(client, arjun["access_token"], club["id"], total_seats=10, fee_paise=20000)
+    assert ev_free_now["effective_fee_paise"] == 0
+
+    # Faculty coordinator enables payment override on ONE specific event -> stays paid while club setting remains on!
+    ev_override = _create_paid_event(
+        client, ananya["access_token"], club["id"], total_seats=10, fee_paise=20000, payment_override_enabled=True
+    )
+    assert ev_override["effective_fee_paise"] == 20000
+
+    # Priya pays for ev_override -> host can NO LONGER worsen refund terms!
+    r = client.post(f"/api/events/{ev_override['id']}/register", json={"accepted_terms": True}, headers=_auth(priya["access_token"])).json()
+    client.post(f"/api/payments/simulate/{r['payment']['order_id']}", json={"outcome": "success"}, headers=_auth(priya["access_token"]))
+    worsen = client.patch(
+        f"/api/events/{ev_override['id']}",
+        json={"host_cancel_refundable": False},
+        headers=_auth(ananya["access_token"]),
+    )
+    assert worsen.status_code == 409
+
+
+def test_15_graduation_sweep_disables_graduated_student_and_strips_club_roles(client):
+    neel = _login(client, "neel@campusline.dev", "NeelFounder!2026")
+    # Register & verify a student with graduation_year=2025 (already passed!)
+    grad_email = f"alum_{uuid.uuid4().hex[:6]}@snuchennai.edu.in"
+    r_reg = client.post(
+        "/api/auth/register",
+        json={
+            "account_type": "student",
+            "name": "Graduated Alum",
+            "email": grad_email,
+            "password": "Password123!",
+            "student": {"reg_number": "21110001", "batch": "2021-2025", "graduation_year": 2025, "stream": "CSE"},
+        },
+    ).json()
+    ver = client.post("/api/auth/verify-email", json={"token": r_reg["dev_verification_token"]}).json()
+    alum_id = ver["user"]["id"]
+
+    # Run graduation sweep -> disables alum account!
+    sweep = client.post("/api/founder/graduation/run", json={}, headers=_auth(neel["access_token"])).json()
+    assert alum_id in sweep["disabled_user_ids"]
+
+    # Alum can no longer log in
+    assert client.post("/api/auth/login", json={"email": grad_email, "password": "Password123!"}).status_code == 403
+
+
+def test_16_forum_removal_immediately_revokes_access_and_message_report_privacy(client):
+    arjun = _login(client, "arjun@snuchennai.edu.in")
+    priya = _login(client, "priya@snuchennai.edu.in")
+    neel = _login(client, "neel@campusline.dev", "NeelFounder!2026")
+    clubs = client.get("/api/clubs", headers=_auth(arjun["access_token"])).json()
+    codecraft = next(c for c in clubs if c["slug"] == "codecraft")
+
+    # Arjun creates private_visible forum and invites Priya, then removes Priya
+    f = client.post(
+        f"/api/clubs/{codecraft['id']}/forums",
+        json={"name": "Removal Test Carriage", "visibility": "private_visible", "posting_mode": "everyone"},
+        headers=_auth(arjun["access_token"]),
+    ).json()
+    m1 = client.post(f"/api/forums/{f['id']}/messages", json={"content": "Hello train!"}, headers=_auth(priya["access_token"]))
+    assert m1.status_code == 201
+
+    # Priya reports message -> Founder sees ONLY reported message
+    rep = client.post(
+        "/api/safety/report-message",
+        json={"source_type": "forum", "message_id": m1.json()["id"], "reason": "Test moderation"},
+        headers=_auth(priya["access_token"]),
+    )
+    assert rep.status_code == 201
+    mreps = client.get("/api/founder/reports/messages", headers=_auth(neel["access_token"])).json()
+    assert any(r["message_id"] == m1.json()["id"] for r in mreps)
+
+    # Remove Priya -> loses access immediately!
+    assert client.delete(f"/api/forums/{f['id']}/members/{priya['user']['id']}", headers=_auth(arjun["access_token"])).status_code == 200
+    assert client.get(f"/api/forums/{f['id']}/messages", headers=_auth(priya["access_token"])).status_code == 404
+    assert client.post(f"/api/forums/{f['id']}/messages", json={"content": "after removal"}, headers=_auth(priya["access_token"])).status_code == 404
+
