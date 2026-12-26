@@ -108,7 +108,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
     setTearingClub(club);
     tearTimer.current = setTimeout(() => {
       finishTearAndShowTicket(club);
-    }, 950);
+    }, 1350);
   };
 
   const enterClubPlatform = async (club: any) => {
