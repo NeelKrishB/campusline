@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Private encrypted uploads & local data
+backend/private_vault/*
+!backend/private_vault/.gitkeep
+*.db
+*.sqlite3
+
+# Environment
+.env
+.env.local
+mobile/.env
+mobile/.env.local
+
+# Node / Expo / Native builds
+node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/android/build/
+mobile/android/app/build/
+mobile/ios/build/
+mobile/ios/Pods/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# OS
+.DS_Store
+Thumbs.db
