@@ -1,0 +1,43 @@
+{
+  "expo": {
+    "name": "CampusLine",
+    "slug": "campusline",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "scheme": "campusline",
+    "splash": {
+      "backgroundColor": "#0B132B"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.campusline.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning."
+      }
+    },
+    "android": {
+      "package": "dev.campusline.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B132B"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow CampusLine to access your camera for live ID checks and QR scanning."
+        }
+      ],
+      "expo-secure-store",
+      "expo-font"
+    ]
+  }
+}
