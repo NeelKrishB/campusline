@@ -988,16 +988,16 @@ export const EventDetailModal: React.FC<Props> = ({
 };
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 10, elevation: 4 },
   backBtn: { padding: 4 },
   subTabRow: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 8 },
   subTab: { flex: 1, paddingVertical: 11, alignItems: 'center' },
   body: { padding: 16, paddingBottom: 48, maxWidth: 680, width: '100%', alignSelf: 'center' },
-  card: { borderRadius: 20, padding: 16, borderWidth: 1 },
+  card: { borderRadius: 22, padding: 17, borderWidth: 1.2, shadowColor: '#020617', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.14, shadowRadius: 16, elevation: 6 },
   tagChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   metaGrid: { marginTop: 12, gap: 6 },
   keyDatesBox: { marginTop: 14, paddingTop: 12, borderTopWidth: 1 },
-  teammateBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 20 },
+  teammateBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 22, shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.16, shadowRadius: 14, elevation: 6 },
   termsBox: { borderWidth: 1.5, borderRadius: 14, padding: 12, gap: 4 },
   nonRefundWarn: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, backgroundColor: 'rgba(220,38,38,0.1)', padding: 8, borderRadius: 10 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13.5 },

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -11,7 +11,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../api/client';
-import { CityRiverBackdrop } from '../components/art/CityRiverBackdrop';
+import { LondonEye3DView } from '../components/art/LondonEye3DView';
+import type { LondonEyeSharedState } from '../graphics3d/scenes/LondonEyeScene';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -199,9 +200,24 @@ export const AuthScreen: React.FC = () => {
     }
   };
 
+  const authSceneRef = useRef<LondonEyeSharedState>({
+    wheelPos: 0,
+    eventCount: 1,
+    emptyMode: false,
+    zoomProgress: 0,
+    activeAccentHex: '#FBBF24',
+  });
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      authSceneRef.current.wheelPos += 0.012;
+    }, 50);
+    return () => clearInterval(id);
+  }, []);
+
   return (
     <View style={styles.root}>
-      <CityRiverBackdrop isDark={theme.isDark} />
+      <LondonEye3DView isDark={theme.isDark} sharedRef={authSceneRef} />
 
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Top Utility Controls */}

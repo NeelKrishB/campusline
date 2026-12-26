@@ -11,6 +11,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, formatCollegeTime } from './src/api/client';
+import { preloadCoreModels } from './src/graphics3d';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { AuthScreen } from './src/screens/AuthScreen';
@@ -44,6 +45,10 @@ const MainShell: React.FC = () => {
   const [showNotifs, setShowNotifs] = useState(false);
   const [notifs, setNotifs] = useState<any[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    preloadCoreModels(['london_eye_capsule', 'attendant', 'train_locomotive', 'passenger', 'parachutist']);
+  }, []);
 
   const openNotifications = async () => {
     setShowNotifs(true);
@@ -263,20 +268,34 @@ const styles = StyleSheet.create({
   tabBar: {
     width: '100%',
     maxWidth: 560,
-    height: 62,
-    borderRadius: 22,
-    borderWidth: 1,
+    height: 64,
+    borderRadius: 24,
+    borderWidth: 1.4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingHorizontal: 6,
-    shadowColor: '#000',
-    shadowOpacity: 0.22,
-    shadowRadius: 16,
-    elevation: 12,
+    paddingHorizontal: 8,
+    shadowColor: '#020617',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 22,
+    elevation: 14,
   },
   tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6 },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.72)', justifyContent: 'flex-end' },
-  notifCard: { borderTopLeftRadius: 26, borderTopRightRadius: 26, padding: 20, borderTopWidth: 1, maxWidth: 540, width: '100%', alignSelf: 'center' },
-  notifRow: { padding: 12, borderRadius: 12, borderBottomWidth: 1, marginBottom: 6 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.74)', justifyContent: 'flex-end' },
+  notifCard: {
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: 22,
+    borderTopWidth: 1.5,
+    maxWidth: 540,
+    width: '100%',
+    alignSelf: 'center',
+    shadowColor: '#020617',
+    shadowOffset: { width: 0, height: -8 },
+    shadowOpacity: 0.26,
+    shadowRadius: 22,
+    elevation: 14,
+  },
+  notifRow: { padding: 13, borderRadius: 14, borderBottomWidth: 1, marginBottom: 6 },
 });

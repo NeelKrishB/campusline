@@ -190,12 +190,12 @@ export const CalendarScreen: React.FC<{ onOpenEvent: (eventId: string) => void; 
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingTop: 50, paddingBottom: 110, maxWidth: 640, width: '100%', alignSelf: 'center' },
-  segmentWrap: { flexDirection: 'row', borderRadius: 14, padding: 4, borderWidth: 1, marginBottom: 12 },
-  segmentBtn: { flex: 1, paddingVertical: 9, borderRadius: 11, alignItems: 'center' },
+  segmentWrap: { flexDirection: 'row', borderRadius: 16, padding: 4, borderWidth: 1, marginBottom: 12, shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 10, elevation: 4 },
+  segmentBtn: { flex: 1, paddingVertical: 9, borderRadius: 12, alignItems: 'center' },
   togglePill: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 12, borderWidth: 1 },
   tagChip: { paddingHorizontal: 13, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
-  dayCell: { width: 54, height: 68, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  agendaRow: { flexDirection: 'row', borderRadius: 16, borderWidth: 1, overflow: 'hidden', padding: 12, gap: 12, alignItems: 'center' },
-  colorBar: { width: 5, height: '100%', minHeight: 46, borderRadius: 4 },
-  emptyCard: { borderRadius: 18, padding: 24, borderWidth: 1, alignItems: 'center' },
+  dayCell: { width: 56, height: 70, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 8, elevation: 3 },
+  agendaRow: { flexDirection: 'row', borderRadius: 18, borderWidth: 1, overflow: 'hidden', padding: 13, gap: 12, alignItems: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
+  colorBar: { width: 5, height: '100%', minHeight: 48, borderRadius: 4 },
+  emptyCard: { borderRadius: 20, padding: 26, borderWidth: 1, alignItems: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.10, shadowRadius: 14, elevation: 4 },
 });

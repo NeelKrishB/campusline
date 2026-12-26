@@ -156,8 +156,8 @@ export const FounderDashboardScreen: React.FC = () => {
 
                   {/* Encrypted ID Card & Selfie streamed with Bearer auth -> logs IdImageAccessLog! */}
                   <View style={{ flexDirection: 'row', gap: 10 }}>
-                    <AuthImage path={v.id_card_image_url} style={styles.idPreview} resizeMode="cover" />
-                    <AuthImage path={v.selfie_image_url} style={styles.idPreview} resizeMode="cover" />
+                    <AuthImage path={v.id_card_image_url} style={styles.idPreview} resizeMode="contain" />
+                    <AuthImage path={v.selfie_image_url} style={styles.idPreview} resizeMode="contain" />
                   </View>
 
                   <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
@@ -462,16 +462,16 @@ export const FounderDashboardScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 10, elevation: 4 },
   iconBtn: { padding: 8 },
   kpiRow: { paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
-  kpiCard: { minWidth: 94, borderRadius: 14, padding: 10, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  kpiCard: { minWidth: 96, borderRadius: 16, padding: 11, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.12, shadowRadius: 10, elevation: 4 },
   tabRow: { paddingHorizontal: 14, gap: 8, alignItems: 'center' },
   tabPill: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1 },
   body: { padding: 16, gap: 12, paddingBottom: 48, maxWidth: 720, width: '100%', alignSelf: 'center' },
-  card: { borderRadius: 16, padding: 14, borderWidth: 1 },
+  card: { borderRadius: 18, padding: 15, borderWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13.5 },
   btn: { paddingVertical: 11, borderRadius: 12, alignItems: 'center' },
   miniBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10 },
-  idPreview: { flex: 1, height: 130, borderRadius: 12, backgroundColor: '#1E293B' },
+  idPreview: { flex: 1, height: 148, borderRadius: 14, backgroundColor: '#0F172A', borderWidth: 1, borderColor: 'rgba(217, 160, 52, 0.35)' },
 });

@@ -296,16 +296,16 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
 
 const styles = StyleSheet.create({
   container: { padding: 16, paddingTop: 50, paddingBottom: 110, gap: 14, maxWidth: 620, width: '100%', alignSelf: 'center' },
-  heroCard: { borderRadius: 24, borderWidth: 1, overflow: 'hidden' },
-  coverBand: { height: 76 },
-  avatarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingHorizontal: 18, marginTop: -34, marginBottom: 10 },
-  bigAvatar: { width: 68, height: 68, borderRadius: 34, borderWidth: 4, alignItems: 'center', justifyContent: 'center' },
-  pillBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
-  sectionCard: { borderRadius: 20, padding: 16, borderWidth: 1 },
+  heroCard: { borderRadius: 26, borderWidth: 1.2, overflow: 'hidden', shadowColor: '#020617', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 20, elevation: 8 },
+  coverBand: { height: 84 },
+  avatarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingHorizontal: 18, marginTop: -36, marginBottom: 10 },
+  bigAvatar: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, alignItems: 'center', justifyContent: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 },
+  pillBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
+  sectionCard: { borderRadius: 22, padding: 16, borderWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
   secHead: { fontSize: 16, fontWeight: '900', marginBottom: 6 },
   skillPill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13.5 },
   saveBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderRadius: 14, paddingVertical: 12 },
+  logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderRadius: 16, paddingVertical: 13 },
 });
