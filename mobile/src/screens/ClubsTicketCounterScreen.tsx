@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../api/client';
 import { PlatformTrainTopView } from '../components/art/PlatformTrainTopView';
 import { TicketCounterHeader } from '../components/art/TicketCounterArt';
+import { TrainCarriageBackdrop } from '../components/art/TrainCarriageArt';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { TrainChatModal } from './TrainChatModal';
@@ -239,9 +240,11 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
             </View>
           </ScrollView>
         ) : (
-          /* SECTION 12.4: INSIDE THE TRAIN -> STATION DEPARTURE BOARD FOR FORUMS */
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110, maxWidth: 640, width: '100%', alignSelf: 'center', gap: 14 }}>
-            <View style={[styles.departureBoard, { backgroundColor: '#0B1120', borderColor: '#F59E0B' }]}>
+          /* SECTION 12.4: INSIDE THE 3D TRAIN -> STATION DEPARTURE BOARD FOR FORUMS */
+          <View style={{ flex: 1, position: 'relative' }}>
+            <TrainCarriageBackdrop isDark={theme.isDark} paused={Boolean(openForumId)} />
+            <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110, maxWidth: 640, width: '100%', alignSelf: 'center', gap: 14 }}>
+              <View style={[styles.departureBoard, { backgroundColor: 'rgba(11, 17, 32, 0.88)', borderColor: '#F59E0B' }]}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <Ionicons name="train" size={20} color="#FBBF24" />
@@ -323,8 +326,9 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                   <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 12 }}>Join</Text>
                 </TouchableOpacity>
               </View>
-            </View>
-          </ScrollView>
+              </View>
+            </ScrollView>
+          </View>
         )}
 
         {/* Section 12.5: Train Carriage Chat Modal */}

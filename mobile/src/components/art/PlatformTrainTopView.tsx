@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
+import { Scene3DViewport } from '../../graphics3d';
+import { createPlatformTrainController } from '../../graphics3d/scenes/PlatformTrainScene';
 
 interface Props {
   isDark: boolean;
@@ -14,9 +15,11 @@ interface Props {
 }
 
 /**
- * Section 12.4: Top-down architectural Club Platform & Train scene.
- * Left 30%: Sleek top-down express train on wooden sleepers & steel rails (partly cropped at left).
- * Right 70%: Station platform floor with two tactile interactive floor tiles: Forums & Events.
+ * Phase 6A: Physical 3D Railway Platform & Express Train (Preserves exact 30/70 layout).
+ * - Full-bleed elevated 3D railway world: Left 30% shows our Blender `train_locomotive.glb`
+ *   on gravel ballast, wooden sleepers & steel rails; Right 70% shows the stone station platform,
+ *   safety yellow line, benches, station clock, and animated rigged `passenger.glb` commuters.
+ * - Two interactive architectural floor tiles (Forums & Events) anchored over the right 70% platform.
  */
 export const PlatformTrainTopView: React.FC<Props> = ({
   isDark,
@@ -27,134 +30,115 @@ export const PlatformTrainTopView: React.FC<Props> = ({
   onOpenForums,
   onOpenEvents,
 }) => {
+  const controllerFactory = useCallback(
+    () => createPlatformTrainController(accentColor),
+    [accentColor]
+  );
+
   return (
-    <View style={[styles.container, { backgroundColor: isDark ? '#0B1226' : '#E2D8C8' }]}>
-      {/* LEFT 30%: Top-view Train on Rails (partly cropped at left edge) */}
-      <View style={styles.trainTrackZone}>
-        <Svg width="100%" height="100%" viewBox="0 0 120 460" preserveAspectRatio="xMaxYMid slice">
-          {/* Gravel Ballast Bed */}
-          <Rect x="0" y="0" width="120" height="460" fill={isDark ? '#070B16' : '#64748B'} />
-          {/* Wooden Track Sleepers */}
-          {Array.from({ length: 24 }, (_, i) => (
-            <Rect
-              key={i}
-              x="6"
-              y={i * 20}
-              width="108"
-              height="7"
-              rx="2"
-              fill={isDark ? '#1E293B' : '#475569'}
-            />
-          ))}
-          {/* Gleaming Parallel Steel Rails */}
-          <Rect x="16" y="0" width="5" height="460" fill={isDark ? '#94A3B8' : '#CBD5E1'} />
-          <Rect x="100" y="0" width="5" height="460" fill={isDark ? '#94A3B8' : '#CBD5E1'} />
-
-          {/* Train Carriages (top-down, partly cut off on left!) */}
-          {/* Carriage 1 */}
-          <Rect x="-22" y="14" width="114" height="196" rx="18" fill={isDark ? '#1E293B' : '#1E3A5F'} stroke={accentColor} strokeWidth="3.5" />
-          <Rect x="-6" y="34" width="72" height="156" rx="10" fill={isDark ? '#0F172A' : '#2B4C7E'} />
-          {/* Roof Skylight Glows */}
-          <Rect x="12" y="54" width="36" height="46" rx="6" fill={isDark ? '#FDE68A' : '#BAE6FD'} opacity={isDark ? 0.75 : 0.85} />
-          <Rect x="12" y="118" width="36" height="46" rx="6" fill={isDark ? '#38BDF8' : '#E0F2FE'} opacity={isDark ? 0.72 : 0.85} />
-          {/* Boarding Door Strip Facing Platform */}
-          <Rect x="88" y="84" width="7" height="48" rx="3" fill="#FBBF24" />
-
-          {/* Vestibule Coupler */}
-          <Rect x="2" y="210" width="68" height="24" rx="4" fill="#334155" />
-          <Line x1="12" y1="222" x2="60" y2="222" stroke="#94A3B8" strokeWidth="2" strokeDasharray="4 4" />
-
-          {/* Carriage 2 */}
-          <Rect x="-22" y="234" width="114" height="212" rx="18" fill={isDark ? '#1E293B' : '#1E3A5F'} stroke={accentColor} strokeWidth="3.5" />
-          <Rect x="-6" y="254" width="72" height="172" rx="10" fill={isDark ? '#0F172A' : '#2B4C7E'} />
-          <Rect x="12" y="274" width="36" height="52" rx="6" fill={isDark ? '#FDE68A' : '#BAE6FD'} opacity={isDark ? 0.75 : 0.85} />
-          <Rect x="12" y="344" width="36" height="52" rx="6" fill={isDark ? '#38BDF8' : '#E0F2FE'} opacity={isDark ? 0.72 : 0.85} />
-          <Rect x="88" y="308" width="7" height="48" rx="3" fill="#FBBF24" />
-        </Svg>
-        <View style={styles.platformEdgeYellow} />
+    <View style={[styles.container, { backgroundColor: isDark ? '#080F20' : '#D2CABD' }]}>
+      {/* Live Full-Bleed 3D Railway Platform & Express Train Scene */}
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        <Scene3DViewport
+          sceneId="club_platform_train_3d"
+          isDark={isDark}
+          controllerFactory={controllerFactory}
+          fallback={
+            <View style={{ flex: 1, backgroundColor: isDark ? '#0B1226' : '#E2D8C8' }} />
+          }
+        />
       </View>
 
-      {/* RIGHT 70%: Grand Station Platform Floor with Two Tiles (Forums & Events) */}
-      <View style={[styles.platformFloor, { backgroundColor: isDark ? '#121C38' : '#F3ECE0' }]}>
-        {/* Subtle Top-Down Platform Tile Grid Lines */}
-        <View style={styles.stationSign}>
-          <Text style={[styles.platformLabel, { color: isDark ? '#FBBF24' : '#92400E' }]}>
+      {/* Left 30% open unobstructed window onto the 3D Express Train & Tracks */}
+      <View style={styles.leftTrainWindow} pointerEvents="none">
+        <View style={styles.trackBadge}>
+          <Ionicons name="train" size={11} color="#FDE68A" />
+          <Text style={styles.trackBadgeText}>TRACK 1</Text>
+        </View>
+      </View>
+
+      {/* Right 70% Platform Floor Interactive Architectural Tiles (Forums & Events) */}
+      <View style={styles.rightPlatformZone}>
+        <View
+          style={[
+            styles.stationSign,
+            {
+              backgroundColor: isDark ? 'rgba(9, 16, 36, 0.84)' : 'rgba(255, 252, 245, 0.88)',
+              borderColor: isDark ? 'rgba(251, 191, 36, 0.45)' : 'rgba(146, 64, 14, 0.3)',
+            },
+          ]}
+        >
+          <Text style={[styles.platformLabel, { color: isDark ? '#FBBF24' : '#92400E' }]} numberOfLines={1}>
             PLATFORM 1 · {clubName.toUpperCase()}
           </Text>
-          <Text style={{ fontSize: 12, color: isDark ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-            Board the train for club forums, or take the promenade to the Ferris Wheel
+          <Text style={{ fontSize: 11.5, color: isDark ? '#CBD5E1' : '#475569', marginTop: 2 }}>
+            Board the 3D express train for club forums, or take the promenade to the 3D Ferris Wheel
           </Text>
         </View>
 
-        {/* Floor Tile 1: FORUMS (steps inside the train!) */}
+        {/* Floor Tile 1: FORUMS (steps inside the express train!) */}
         <TouchableOpacity
-          activeOpacity={0.86}
+          activeOpacity={0.88}
           onPress={onOpenForums}
           style={[
             styles.floorTile,
             {
-              backgroundColor: isDark ? '#1A274A' : '#FFFFFF',
+              backgroundColor: isDark ? 'rgba(13, 24, 52, 0.86)' : 'rgba(255, 253, 248, 0.90)',
               borderColor: accentColor,
             },
           ]}
         >
           <View style={styles.tileTopRow}>
-            <View style={[styles.tileBadge, { backgroundColor: `${accentColor}22` }]}>
-              <Ionicons name="train" size={24} color={accentColor} />
+            <View style={[styles.tileBadge, { backgroundColor: `${accentColor}26` }]}>
+              <Ionicons name="train" size={22} color={accentColor} />
             </View>
             <View style={styles.doorHint}>
-              <Ionicons name="arrow-back" size={14} color="#F59E0B" />
-              <Text style={{ color: '#F59E0B', fontWeight: '800', fontSize: 11 }}>BOARD TRAIN</Text>
+              <Ionicons name="arrow-back" size={13} color="#F59E0B" />
+              <Text style={{ color: '#F59E0B', fontWeight: '900', fontSize: 10.5 }}>BOARD TRAIN</Text>
             </View>
           </View>
           <Text style={[styles.tileTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>Forums</Text>
-          <Text style={[styles.tileDesc, { color: isDark ? '#94A3B8' : '#475569' }]}>
-            Step inside the express carriage — departure board with Public, Private & Hidden forums.
+          <Text style={[styles.tileDesc, { color: isDark ? '#CBD5E1' : '#475569' }]}>
+            Step inside the 3D express carriage — departure board with Public, Private & Hidden forums.
           </Text>
           <View style={styles.tileFooter}>
-            <Text style={{ fontWeight: '800', color: accentColor, fontSize: 13 }}>
+            <Text style={{ fontWeight: '800', color: accentColor, fontSize: 12.5 }}>
               {forumCount} accessible {forumCount === 1 ? 'forum' : 'forums'}
             </Text>
             <Ionicons name="chevron-forward" size={18} color={accentColor} />
           </View>
         </TouchableOpacity>
 
-        {/* Floor Tile 2: EVENTS (opens Ferris Wheel filtered to this club!) */}
+        {/* Floor Tile 2: EVENTS (opens 3D London Eye filtered to this club!) */}
         <TouchableOpacity
-          activeOpacity={0.86}
+          activeOpacity={0.88}
           onPress={onOpenEvents}
           style={[
             styles.floorTile,
             {
-              backgroundColor: isDark ? '#1A274A' : '#FFFFFF',
-              borderColor: '#0EA5E9',
+              backgroundColor: isDark ? 'rgba(13, 24, 52, 0.86)' : 'rgba(255, 253, 248, 0.90)',
+              borderColor: '#F59E0B',
             },
           ]}
         >
           <View style={styles.tileTopRow}>
-            <View style={[styles.tileBadge, { backgroundColor: 'rgba(14,165,233,0.16)' }]}>
-              <Svg width={26} height={26} viewBox="0 0 28 28">
-                <Circle cx="14" cy="14" r="10" fill="none" stroke="#0EA5E9" strokeWidth="2.2" />
-                <Circle cx="14" cy="14" r="3" fill="#0EA5E9" />
-                <Line x1="14" y1="4" x2="14" y2="24" stroke="#0EA5E9" strokeWidth="1.5" />
-                <Line x1="4" y1="14" x2="24" y2="14" stroke="#0EA5E9" strokeWidth="1.5" />
-                <Path d="M8 25 L14 14 L20 25" stroke="#0EA5E9" strokeWidth="1.8" fill="none" />
-              </Svg>
+            <View style={[styles.tileBadge, { backgroundColor: 'rgba(245, 158, 11, 0.20)' }]}>
+              <Ionicons name="aperture" size={22} color="#F59E0B" />
             </View>
             <View style={styles.doorHint}>
-              <Text style={{ color: '#0EA5E9', fontWeight: '800', fontSize: 11 }}>FERRIS WHEEL</Text>
-              <Ionicons name="arrow-forward" size={14} color="#0EA5E9" />
+              <Text style={{ color: '#38BDF8', fontWeight: '900', fontSize: 10.5 }}>3D WHEEL</Text>
+              <Ionicons name="arrow-forward" size={13} color="#38BDF8" />
             </View>
           </View>
           <Text style={[styles.tileTitle, { color: isDark ? '#F8FAFC' : '#0F172A' }]}>Events</Text>
-          <Text style={[styles.tileDesc, { color: isDark ? '#94A3B8' : '#475569' }]}>
-            Spin the London Eye Ferris Wheel filtered straight to {clubName}’s events.
+          <Text style={[styles.tileDesc, { color: isDark ? '#CBD5E1' : '#475569' }]}>
+            Launch the 3D London Eye Ferris Wheel filtered exclusively to {clubName}.
           </Text>
           <View style={styles.tileFooter}>
-            <Text style={{ fontWeight: '800', color: '#0EA5E9', fontSize: 13 }}>
-              {eventCount} club {eventCount === 1 ? 'event' : 'events'}
+            <Text style={{ fontWeight: '800', color: '#F59E0B', fontSize: 12.5 }}>
+              {eventCount} active {eventCount === 1 ? 'event' : 'events'}
             </Text>
-            <Ionicons name="chevron-forward" size={18} color="#0EA5E9" />
+            <Ionicons name="chevron-forward" size={18} color="#F59E0B" />
           </View>
         </TouchableOpacity>
       </View>
@@ -165,78 +149,61 @@ export const PlatformTrainTopView: React.FC<Props> = ({
 const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
-    minHeight: 430,
+    minHeight: 480,
     borderRadius: 24,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: 'rgba(148,163,184,0.22)',
-  },
-  trainTrackZone: {
-    width: '30%',
+    borderWidth: 1.5,
+    borderColor: 'rgba(217, 160, 52, 0.45)',
     position: 'relative',
-  },
-  platformEdgeYellow: {
-    position: 'absolute',
-    right: 0,
-    top: 0,
-    bottom: 0,
-    width: 6,
-    backgroundColor: '#F59E0B',
-  },
-  platformFloor: {
-    width: '70%',
-    padding: 16,
-    justifyContent: 'center',
-    gap: 14,
-  },
-  stationSign: {
-    marginBottom: 4,
-  },
-  platformLabel: {
-    fontSize: 11,
-    fontWeight: '900',
-    letterSpacing: 1.4,
-  },
-  floorTile: {
-    borderRadius: 20,
-    padding: 16,
-    borderWidth: 2,
     shadowColor: '#000',
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    elevation: 4,
+    shadowOpacity: 0.25,
+    shadowRadius: 18,
+    elevation: 10,
   },
-  tileTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  leftTrainWindow: {
+    width: '30%',
+    justifyContent: 'flex-end',
     alignItems: 'center',
-    marginBottom: 10,
+    paddingBottom: 14,
   },
-  tileBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  doorHint: {
+  trackBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
+    backgroundColor: 'rgba(11, 19, 43, 0.82)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.55)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
   },
-  tileTitle: {
-    fontSize: 20,
-    fontWeight: '900',
-    marginBottom: 4,
+  trackBadgeText: { color: '#FDE68A', fontSize: 9.5, fontWeight: '900', letterSpacing: 1 },
+  rightPlatformZone: {
+    width: '70%',
+    padding: 14,
+    gap: 12,
+    justifyContent: 'center',
   },
-  tileDesc: {
-    fontSize: 12.5,
-    lineHeight: 18,
+  stationSign: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
   },
-  tileFooter: {
-    marginTop: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  platformLabel: { fontSize: 11, fontWeight: '900', letterSpacing: 1.2 },
+  floorTile: {
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1.8,
+    shadowColor: '#000',
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 6,
   },
+  tileTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  tileBadge: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  doorHint: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  tileTitle: { fontSize: 19, fontWeight: '900', marginBottom: 4 },
+  tileDesc: { fontSize: 12, lineHeight: 17 },
+  tileFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 },
 });
