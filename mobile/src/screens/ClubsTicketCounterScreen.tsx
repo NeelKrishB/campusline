@@ -730,7 +730,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                           style={{ fontSize: 10.5, fontWeight: '800', color: theme.textMuted, flexShrink: 1, textAlign: 'right' }}
                           numberOfLines={1}
                         >
-                          {club.my_custom_title || (club.my_role ? club.my_role.replace('_', ' ') : 'Tear ticket →')}
+                          {club.my_custom_title || (club.my_role ? club.my_role.replace('_', ' ') : 'Ticket →')}
                         </Text>
                       </View>
                     </View>

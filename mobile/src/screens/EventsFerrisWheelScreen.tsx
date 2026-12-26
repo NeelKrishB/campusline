@@ -643,7 +643,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           <View style={styles.swipeHint}>
             <Ionicons name="swap-vertical" size={13} color="#FDE68A" />
             <Text style={styles.swipeHintText} numberOfLines={1}>
-              Swipe up/down to spin 3D wheel · Tap card to open
+              Swipe vertically to spin · Tap card to open
             </Text>
           </View>
         </View>
@@ -789,7 +789,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   screenTitle: {
-    fontSize: 21,
+    fontSize: 19,
     fontWeight: '900',
     color: '#FFFFFF',
     textShadowColor: 'rgba(15, 23, 42, 0.72)',
@@ -797,8 +797,8 @@ const styles = StyleSheet.create({
     textShadowRadius: 8,
     marginTop: 2,
   },
-  pillAction: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6.5, borderRadius: 999 },
-  iconCircle: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  pillAction: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8.5, paddingVertical: 6, borderRadius: 999 },
+  iconCircle: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1 },
   toolBtn: { width: 42, height: 42, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },

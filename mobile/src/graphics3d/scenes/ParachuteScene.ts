@@ -1,14 +1,25 @@
 import * as THREE from 'three';
 import {
+  applyFresnelRimEnhancement,
   cloneGlbInstance,
+  createCinematicThamesWater,
+  createContactShadowMesh,
   createDayNightRig,
   disposeObject3D,
+  enhanceGlbCharacterMaterial,
+  enhanceLondonEyeCapsuleMaterial,
+  ensureUv2,
+  getBakedCornerAoTexture,
   getBuildingFacadeTexture,
+  getBuildingNormalTexture,
+  getConcreteNormalTexture,
+  getConcreteRoughnessTexture,
   getPlatformConcreteTexture,
   getTicketPaperTexture,
-  getWaterNormalTexture,
   loadGlbAsset,
+  type CinematicThamesWaterHandle,
   type DayNightLightRig,
+  type FresnelUniformHandle,
   type Scene3DContext,
   type Scene3DController,
 } from '../index';
@@ -21,9 +32,11 @@ export interface ParachuteSeqCallbacks {
 const SEQ_DURATION = 3.85; // 3.85 seconds total (matches 3-4s requirement)
 
 /**
- * Phase 4: Complete 3D Parachutist Booking Confirmation Sequence.
+ * Phase 4+: Complete 3D Parachutist Booking Confirmation Sequence.
  * Uses Blender-authored rigged `parachutist.glb` (Jump -> Deploy -> Descend -> Land clips
- * with 10-cell canopy + 12 skinned suspension lines anchored to harness) and `london_eye_capsule.glb`.
+ * with 10-cell canopy + 12 skinned suspension lines anchored to harness) and `london_eye_capsule.glb`,
+ * enhanced with warm golden lighting, skin SSS, Fresnel capsule glass, cinematic Thames reflections,
+ * dynamic landing contact shadow, and subtle aerodynamic canopy breathing during descent.
  */
 export function createParachuteSequenceController(
   callbacks: ParachuteSeqCallbacks
@@ -31,16 +44,19 @@ export function createParachuteSequenceController(
   let lightRig: DayNightLightRig | null = null;
   let rootGroup: THREE.Group | null = null;
   let jumperRoot: THREE.Object3D | null = null;
+  let landingShadow: THREE.Mesh | null = null;
   let mixer: THREE.AnimationMixer | null = null;
   let actions: Record<string, THREE.AnimationAction> = {};
   let podDoorMesh: THREE.Mesh | null = null;
   let ticketGroup: THREE.Group | null = null;
   let ticketUpperHalf: THREE.Mesh | null = null;
-  let waterNormal: THREE.DataTexture | null = null;
+  let thamesWater: CinematicThamesWaterHandle | null = null;
+  const capsuleFresnelHandles: FresnelUniformHandle[] = [];
+  const capsuleInteriorMats: THREE.MeshStandardMaterial[] = [];
 
   let seqTime = 0;
   let currentStage: 'none' | 'jump' | 'deploy' | 'descend' | 'land' = 'none';
-  let emittedUiPhase: string = '';
+  let emittedUiPhase = '';
   let finished = false;
 
   const camPos = new THREE.Vector3();
@@ -66,47 +82,63 @@ export function createParachuteSequenceController(
       rootGroup = new THREE.Group();
       scene.add(rootGroup);
 
-      // =====================================================================
-      // 1. CITY, THAMES RIVER & SOUTH BANK LANDING PLAZA BELOW
-      // =====================================================================
-      waterNormal = getWaterNormalTexture(16, 12);
-      const waterMat = new THREE.MeshStandardMaterial({
-        color: isDark ? 0x07152e : 0x1b6ca8,
-        roughness: isDark ? 0.13 : 0.19,
-        metalness: isDark ? 0.8 : 0.6,
-        normalMap: waterNormal,
-        normalScale: new THREE.Vector2(0.5, 0.5),
-      });
-      const river = new THREE.Mesh(new THREE.PlaneGeometry(220, 140), waterMat);
-      river.rotation.x = -Math.PI / 2;
-      river.position.set(0, -0.35, -35);
-      rootGroup.add(river);
+      const cornerAo = getBakedCornerAoTexture();
 
-      // South Bank granite landing plaza at y = 0
+      // =====================================================================
+      // 1. CINEMATIC THAMES RIVER & SOUTH BANK LANDING PLAZA BELOW
+      // =====================================================================
+      thamesWater = createCinematicThamesWater({
+        width: 220,
+        depth: 140,
+        y: -0.35,
+        z: -35,
+        isDark,
+        wheelX: -1.4,
+        wheelZ: -0.5,
+      });
+      rootGroup.add(thamesWater.mesh);
+
       const plazaMat = new THREE.MeshStandardMaterial({
         map: getPlatformConcreteTexture(isDark, 6, 6),
+        normalMap: getConcreteNormalTexture(6, 6),
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: getConcreteRoughnessTexture(6, 6),
+        aoMap: cornerAo,
+        aoMapIntensity: 0.45,
         color: isDark ? 0x64748b : 0xddd4c6,
-        roughness: 0.78,
+        roughness: 0.8,
       });
-      const plaza = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 9.2, 0.8, 36), plazaMat);
+      const plaza = new THREE.Mesh(ensureUv2(new THREE.CylinderGeometry(8.5, 9.2, 0.8, 36)), plazaMat);
       plaza.position.set(0, -0.4, 0);
       plaza.receiveShadow = true;
       rootGroup.add(plaza);
 
-      // Decorative compass landing emblem on plaza floor
-      const brassMat = new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.28, metalness: 0.86 });
-      const padRing = new THREE.Mesh(new THREE.RingGeometry(2.0, 2.35, 36), brassMat);
+      // Decorative champagne-gold compass landing emblem on plaza floor
+      const brassMat = new THREE.MeshStandardMaterial({
+        color: 0xe2ad42,
+        roughness: 0.24,
+        metalness: 0.92,
+        envMapIntensity: 1.55,
+      });
+      const padRing = new THREE.Mesh(new THREE.RingGeometry(2.0, 2.38, 36), brassMat);
       padRing.rotation.x = -Math.PI / 2;
       padRing.position.set(0, 0.02, 0);
       rootGroup.add(padRing);
 
-      // Surrounding London skyline silhouettes framing the aerial drop
+      // Soft contact shadow on landing plaza that intensifies as the parachutist approaches ground
+      landingShadow = createContactShadowMesh(2.4, 2.4, 0.0);
+      landingShadow.position.set(0, 0.025, 0);
+      rootGroup.add(landingShadow);
+
+      // Surrounding golden-lit London skyline silhouettes framing the aerial drop
       const facadeMat = new THREE.MeshStandardMaterial({
         map: getBuildingFacadeTexture(isDark, 2, 4),
-        emissive: new THREE.Color(isDark ? 0xffc670 : 0x000000),
+        normalMap: getBuildingNormalTexture(2, 4),
+        normalScale: new THREE.Vector2(0.5, 0.5),
+        emissive: new THREE.Color(isDark ? 0xffbe55 : 0x000000),
         emissiveMap: isDark ? getBuildingFacadeTexture(true, 2, 4) : null,
-        emissiveIntensity: isDark ? 0.75 : 0.0,
-        roughness: 0.58,
+        emissiveIntensity: isDark ? 0.92 : 0.0,
+        roughness: 0.56,
       });
       const cityCount = 32;
       const cityInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), facadeMat, cityCount);
@@ -124,34 +156,57 @@ export function createParachuteSequenceController(
       rootGroup.add(cityInst);
 
       // =====================================================================
-      // 2. LAUNCH FERRIS WHEEL CAPSULE HIGH AT y = 21m WITH SLIDING GLASS DOOR
+      // 2. LAUNCH FERRIS WHEEL CAPSULE HIGH AT y = 21m WITH SLIDING FRESNEL GLASS DOOR
       // =====================================================================
       const [capsuleAsset, paraAsset] = await Promise.all([
         loadGlbAsset('london_eye_capsule'),
         loadGlbAsset('parachutist'),
       ]);
 
-      const { root: launchPod } = cloneGlbInstance(capsuleAsset);
+      capsuleFresnelHandles.length = 0;
+      capsuleInteriorMats.length = 0;
+      const { root: launchPod } = cloneGlbInstance(capsuleAsset, {
+        cloneMaterials: true,
+        onMaterial: (mat, meshName) =>
+          enhanceLondonEyeCapsuleMaterial(
+            mat,
+            meshName,
+            isDark,
+            capsuleFresnelHandles,
+            capsuleInteriorMats
+          ),
+      });
       launchPod.position.set(-1.4, 21.0, -0.5);
       launchPod.scale.setScalar(1.9);
       rootGroup.add(launchPod);
 
-      // Dedicated sliding glass boarding door panel on the capsule side
       const doorMat = new THREE.MeshStandardMaterial({
-        color: 0xbae6fd,
-        roughness: 0.12,
-        metalness: 0.45,
+        color: isDark ? 0xffe4b5 : 0xbae6fd,
+        roughness: 0.1,
+        metalness: 0.28,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.68,
+        envMapIntensity: 1.65,
+      });
+      applyFresnelRimEnhancement(doorMat, {
+        color: isDark ? 0xfcd34d : 0xe0f2fe,
+        intensity: 0.85,
+        power: 2.3,
+        cacheKey: 'cl_fresnel_pod_door',
       });
       podDoorMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.85, 0.08), doorMat);
       podDoorMesh.position.set(-1.4, 20.9, 0.82);
       rootGroup.add(podDoorMesh);
 
       // =====================================================================
-      // 3. BLENDER-AUTHORED RIGGED 3D PARACHUTIST WITH CANOPY & 12 CONNECTED LINES
+      // 3. BLENDER-AUTHORED RIGGED 3D PARACHUTIST WITH CANOPY, 12 LINES & SKIN SSS
       // =====================================================================
-      const inst = cloneGlbInstance(paraAsset, { castShadow: true, receiveShadow: false });
+      const inst = cloneGlbInstance(paraAsset, {
+        castShadow: renderer.shadowMap.enabled,
+        receiveShadow: false,
+        cloneMaterials: true,
+        onMaterial: (mat, meshName) => enhanceGlbCharacterMaterial(mat, meshName, { isDark }),
+      });
       jumperRoot = inst.root;
       mixer = inst.mixer;
       actions = inst.actions;
@@ -166,17 +221,16 @@ export function createParachuteSequenceController(
       ticketGroup.visible = false;
       const paperMat = new THREE.MeshStandardMaterial({
         map: getTicketPaperTexture(),
-        roughness: 0.55,
-        metalness: 0.12,
+        roughness: 0.48,
+        metalness: 0.18,
         side: THREE.DoubleSide,
       });
-      // Lower half stays anchored; upper half hinges along middle perforation crease!
       const lowerHalf = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.65), paperMat);
       lowerHalf.position.set(0, -0.325, 0);
       ticketGroup.add(lowerHalf);
 
       const upperGeo = new THREE.PlaneGeometry(1.9, 0.65);
-      upperGeo.translate(0, 0.325, 0); // pivot along bottom fold line!
+      upperGeo.translate(0, 0.325, 0);
       ticketUpperHalf = new THREE.Mesh(upperGeo, paperMat);
       ticketGroup.add(ticketUpperHalf);
 
@@ -188,9 +242,8 @@ export function createParachuteSequenceController(
     },
 
     update(dt: number, elapsed: number, ctx: Scene3DContext) {
-      if (waterNormal) {
-        waterNormal.offset.x = (elapsed * 0.02) % 1;
-      }
+      const nightMix = lightRig ? lightRig.tick(dt, ctx.renderer) : ctx.isDark ? 1 : 0;
+      thamesWater?.update(elapsed, nightMix, -1.4, -0.5);
       if (finished) return;
 
       seqTime += dt;
@@ -236,6 +289,9 @@ export function createParachuteSequenceController(
         const y = THREE.MathUtils.lerp(17.6, 11.4, t);
         if (jumperRoot) {
           jumperRoot.position.set(Math.sin(t * Math.PI) * 0.65, y, THREE.MathUtils.lerp(1.2, 0.6, t));
+          // Subtle aerodynamic canopy inflation pulse
+          const billow = 1.0 + Math.sin(t * Math.PI) * 0.04;
+          jumperRoot.scale.set(1.05 * billow, 1.05, 1.05 * billow);
         }
         camPos.set(3.4 - t * 0.8, y + 2.2, 8.4 + t * 1.4);
         camLook.set(0, y + 1.5, 0.2);
@@ -253,8 +309,21 @@ export function createParachuteSequenceController(
         if (jumperRoot) {
           jumperRoot.position.set(swayX, y, THREE.MathUtils.lerp(0.6, 0.0, t));
           jumperRoot.rotation.z = -Math.cos(t * Math.PI * 2.1) * 0.09 * (1 - t);
+          // Natural wind canopy breathing oscillation
+          const windPulse = 1.0 + Math.sin(elapsed * 5.2) * 0.018;
+          jumperRoot.scale.set(1.05 * windPulse, 1.05, 1.05 * windPulse);
         }
-        camPos.set(swayX * 0.5 + 2.1 * (1 - t * 0.55), Math.max(2.1, y + 2.6 - t * 0.7), THREE.MathUtils.lerp(9.8, 5.8, t));
+        if (landingShadow) {
+          const proximity = clampProximity(y);
+          landingShadow.position.x = swayX;
+          landingShadow.scale.setScalar(0.55 + proximity * 0.7);
+          (landingShadow.material as THREE.MeshBasicMaterial).opacity = proximity * 0.56;
+        }
+        camPos.set(
+          swayX * 0.5 + 2.1 * (1 - t * 0.55),
+          Math.max(2.1, y + 2.6 - t * 0.7),
+          THREE.MathUtils.lerp(9.8, 5.8, t)
+        );
         camLook.set(swayX * 0.4, Math.max(1.2, y + 1.4), 0);
       }
       // Stage 4: 2.55 - 3.85s — Natural Touchdown, Booking Sheet Unfolds, Folds Into Wallet Ticket!
@@ -271,12 +340,17 @@ export function createParachuteSequenceController(
         if (jumperRoot) {
           jumperRoot.position.set(0, 0, 0);
           jumperRoot.rotation.z = 0;
+          jumperRoot.scale.setScalar(1.05);
+        }
+        if (landingShadow) {
+          landingShadow.position.set(0, 0.025, 0);
+          landingShadow.scale.setScalar(1.1);
+          (landingShadow.material as THREE.MeshBasicMaterial).opacity = 0.58;
         }
 
         if (ticketGroup && ticketUpperHalf) {
           ticketGroup.visible = true;
           if (t < 0.45) {
-            // Rise and present Booking Confirmed sheet
             const p = t / 0.45;
             const s = THREE.MathUtils.lerp(0.15, 1.05, 1 - Math.pow(1 - p, 3));
             ticketGroup.scale.setScalar(s);
@@ -284,16 +358,14 @@ export function createParachuteSequenceController(
             ticketGroup.rotation.set(0, 0, 0);
             ticketUpperHalf.rotation.x = 0;
           } else if (t < 0.75) {
-            // Fold cleanly along the center perforation into a sleek Apple Wallet pass!
             if (emittedUiPhase !== 'wallet') {
               emittedUiPhase = 'wallet';
               callbacks.onPhaseChange?.('wallet');
             }
-            const p = (t - 0.45) / 0.30;
+            const p = (t - 0.45) / 0.3;
             ticketUpperHalf.rotation.x = p * Math.PI * 0.96;
             ticketGroup.rotation.y = p * 0.28;
           } else {
-            // Glide smoothly down toward the Wallet tab!
             const p = (t - 0.75) / 0.25;
             ticketUpperHalf.rotation.x = Math.PI * 0.96;
             ticketGroup.position.set(p * 1.4, 1.48 - p * 3.1, 1.9 + p * 1.5);
@@ -323,6 +395,12 @@ export function createParachuteSequenceController(
       if (rootGroup) disposeObject3D(rootGroup);
       mixer?.stopAllAction();
       mixer = null;
+      capsuleFresnelHandles.length = 0;
+      capsuleInteriorMats.length = 0;
     },
   };
+}
+
+function clampProximity(altitudeY: number): number {
+  return Math.max(0, Math.min(1, 1 - altitudeY / 10));
 }
