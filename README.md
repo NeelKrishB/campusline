@@ -20,7 +20,8 @@ Built for **Neel & Sruthi** · Hackathon Theme: *Replacing Campus Workflows (Clu
 
 No Firebase, Supabase, or third-party BaaS is used anywhere.
 
-- **Mobile & Web App (`mobile/`)**: **Expo (React Native + TypeScript)** — single codebase for **iPhone (Xcode)**, **Android (APK / Android Studio)**, and **Web**.
+- **Mobile & Web App (`mobile/`)**: **Expo SDK 58 (React Native 0.88.2 + React 19.3 + TypeScript)** — single codebase for **iPhone (Xcode 27 / iOS 27 UIScene lifecycle)**, **Android (APK / Android Studio / Gradle 9.4)**, and **Web**.
+  - Full iOS 27 UIKit Scene Lifecycle adoption (`AppDelegate.swift` conforming to `ExpoAppDelegate, ExpoReactNativeFactoryProvider`, `SceneDelegate.swift` subclassing `ExpoAppSceneDelegate`, and `UIApplicationSceneManifest` in `Info.plist`).
   - Custom travel-themed 2D + 2.5D illustrated art in `react-native-svg` + `Animated` + `PanResponder` + `expo-haptics` (Day & Night modes following phone setting + manual switch).
   - Genuine offline scannable QR codes (`qrcode` + SVG) & offline-cached Apple Wallet tickets (`AsyncStorage` + `expo-secure-store`).
 - **Backend API (`backend/`)**: **FastAPI (Python 3.12)** + **PostgreSQL 16** + **SQLAlchemy 2.0** + **Alembic** migrations + **WebSockets**.
@@ -62,17 +63,20 @@ All timestamps are stored in UTC on PostgreSQL and displayed in the college's ti
    ```
 4. Open **`http://localhost:8000`** in your browser (or build the web bundle first via `cd mobile && npm install && npm run build:web`, or run `cd mobile && npx expo start --web`).
 
-### Option B — Native on Mac (Xcode + iPhone)
+### Option B — Native on Mac (Xcode 27 + iPhone running iOS 27+)
 ```bash
 # 1. Start backend + PostgreSQL + seed data
 ./scripts/start_mac.sh
 
-# 2. In a second terminal, launch on iPhone via Xcode (no EAS needed!)
+# 2. In a second terminal, install JS dependencies + CocoaPods and run on iPhone (no EAS needed!)
 cd mobile
-npm install
-npx expo prebuild --platform ios
+npm ci
+cd ios
+pod install --repo-update
+cd ..
 npx expo run:ios --device
 ```
+> If you prefer launching from Xcode directly, open `mobile/ios/CampusLine.xcworkspace` (never `.xcodeproj`), select your Apple Development Signing Team under **Signing & Capabilities**, choose your connected iPhone, and press **Run (⌘R)**. If you ever edit `mobile/app.json`, re-sync native projects with `npx expo prebuild --platform ios --clean` before `pod install`.
 > **Tip for iPhone over Wi-Fi**: Find your Mac's local Wi-Fi IP (`ipconfig getifaddr en0`, e.g. `192.168.1.12`), tap **Server** at top-left of the CampusLine Login screen on your iPhone, and enter `http://192.168.1.12:8000`.
 
 ### Option C — Native on Windows HP (Android Studio + Android APK)
@@ -82,13 +86,12 @@ npx expo run:ios --device
 
 # 2. Build & install Android APK locally (no EAS needed!)
 cd mobile
-npm install
-npx expo prebuild --platform android
+npm ci
 cd android
 .\gradlew.bat assembleRelease
 # APK output: mobile\android\app\build\outputs\apk\release\app-release.apk
 ```
-> You can also run `npx expo run:android` with your Android phone plugged in via USB debugging, or install the prebuilt APK directly on your Android phone and point the **Server** URL on the Login screen to `http://<YOUR_LAPTOP_WIFI_IP>:8000`.
+> You can also run `npx expo run:android` with your Android phone plugged in via USB debugging, or install the prebuilt APK directly on your Android phone and point the **Server** URL on the Login screen to `http://<YOUR_LAPTOP_WIFI_IP>:8000`. If you modify `mobile/app.json`, run `npx expo prebuild --platform android --clean` first.
 
 ### Optional: Real Credentials (`.env`)
 Everything works out-of-the-box without external keys using the built-in signed Razorpay Test Checkout Simulator and Built-in Dev Email Inbox. When you want real test services, simply edit `.env`:
