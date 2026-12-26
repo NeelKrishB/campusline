@@ -4,11 +4,9 @@
     "slug": "campusline",
     "version": "1.0.0",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "campusline",
-    "splash": {
-      "backgroundColor": "#0B132B"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "dev.campusline.app",
@@ -19,6 +17,7 @@
     "android": {
       "package": "dev.campusline.app",
       "adaptiveIcon": {
+        "foregroundImage": "./assets/splash-icon.png",
         "backgroundColor": "#0B132B"
       },
       "permissions": [
@@ -33,11 +32,23 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow CampusLine to access your camera for live ID checks and QR scanning."
+          "cameraPermission": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ],
       "expo-secure-store",
-      "expo-font"
+      "expo-font",
+      "expo-status-bar",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#0B132B"
+        }
+      ]
     ]
   }
 }

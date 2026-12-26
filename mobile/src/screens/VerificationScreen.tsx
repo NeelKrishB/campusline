@@ -101,6 +101,7 @@ export const VerificationScreen: React.FC = () => {
         if (!permission?.granted) {
           const perm = await requestPermission();
           if (!perm.granted) throw new Error('Camera permission is required (gallery uploads are disabled).');
+          return;
         }
         const photo = await cameraRef.current?.takePictureAsync({ base64: true, quality: 0.75 });
         if (!photo?.base64) throw new Error('Could not capture camera frame');
@@ -251,7 +252,11 @@ export const VerificationScreen: React.FC = () => {
               <>
                 <Ionicons name="camera" size={18} color="#FFF" />
                 <Text style={styles.btnText}>
-                  {step === 'id_card' ? 'Capture Live ID Card' : 'Capture Live Selfie & Submit'}
+                  {Platform.OS !== 'web' && !permission?.granted
+                    ? 'Grant Camera Permission'
+                    : step === 'id_card'
+                    ? 'Capture Live ID Card'
+                    : 'Capture Live Selfie & Submit'}
                 </Text>
               </>
             )}
