@@ -169,7 +169,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       : Math.min(window.devicePixelRatio || 1, effectiveQuality === 'high' ? 1.75 : 1.35);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 1.04;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = effectiveQuality !== 'low';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -178,13 +178,14 @@ export const Scene3DViewport: React.FC<Props> = ({
     const initH = Math.max(host.clientHeight || 300, 1);
     renderer.setSize(initW, initH, false);
 
-    record3DDiagnostic(sceneId, {
+    const readyDiag = record3DDiagnostic(sceneId, {
       stage: 'renderer_ready',
       glVersion,
       glRenderer,
       drawingBufferWidth: initW,
       drawingBufferHeight: initH,
     });
+    host.setAttribute('data-campusline-3d-diagnostics', JSON.stringify(readyDiag));
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 450);
@@ -366,8 +367,8 @@ export const Scene3DViewport: React.FC<Props> = ({
     let disposed = false;
     let rafId = 0;
 
-    // 1. Install Hermes TextDecoder polyfill & patch Expo-GL C++ guards BEFORE Three.js touches the context
-    const hasTextDecoderPolyfill = ensureNative3DPolyfills();
+    // 1. Install Hermes TextDecoder + navigator.userAgent + self polyfills & patch Expo-GL BEFORE Three.js touches context
+    const { hasTextDecoderPolyfill, hasUserAgentPolyfill } = ensureNative3DPolyfills();
     const glCaps = patchExpoGLContext(gl);
 
     const win = Dimensions.get('window');
@@ -390,6 +391,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       drawingBufferWidth: w,
       drawingBufferHeight: h,
       hasTextDecoderPolyfill,
+      hasUserAgentPolyfill,
     });
 
     const mockCanvas = {
@@ -425,7 +427,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     renderer.setPixelRatio(1); // expo-gl drawingBuffer is already native device pixels
     renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 1.04;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     // Keep offscreen shadow-map FBO passes disabled on native expo-gl for OpenGL ES 3.0 reliability & locked 60 FPS
     renderer.shadowMap.enabled = false;

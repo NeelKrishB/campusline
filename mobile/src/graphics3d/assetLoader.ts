@@ -23,12 +23,41 @@ const MODEL_MODULES: Record<ModelAssetKey, number> = {
 };
 
 export interface LoadedGlbAsset {
+  key: ModelAssetKey;
   scene: THREE.Group;
   animations: THREE.AnimationClip[];
+  byteLength: number;
+  meshCount: number;
+  resolvedVia: string;
+}
+
+export interface GlbAssetDiagnostic {
+  key: ModelAssetKey;
+  status: 'loading' | 'loaded' | 'failed';
+  resolvedVia?: string;
+  byteLength?: number;
+  meshCount?: number;
+  animationCount?: number;
+  loadMs?: number;
+  stage?: string;
+  errorMessage?: string;
+  errorStack?: string;
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __CAMPUSLINE_3D_ASSETS__: Record<string, GlbAssetDiagnostic> | undefined;
 }
 
 const gltfCache = new Map<ModelAssetKey, Promise<LoadedGlbAsset>>();
 let gltfLoaderSingleton: GLTFLoader | null = null;
+
+function recordAssetDiagnostic(key: ModelAssetKey, diag: GlbAssetDiagnostic): void {
+  if (!globalThis.__CAMPUSLINE_3D_ASSETS__) {
+    globalThis.__CAMPUSLINE_3D_ASSETS__ = {};
+  }
+  globalThis.__CAMPUSLINE_3D_ASSETS__[key] = diag;
+}
 
 function getGltfLoader(): GLTFLoader {
   ensureNative3DPolyfills();
@@ -43,7 +72,7 @@ function validateGlbMagic(buf: ArrayBuffer, label: string): ArrayBuffer {
     throw new Error(`3D asset '${label}' is empty or truncated (${buf?.byteLength ?? 0} bytes)`);
   }
   const view = new Uint8Array(buf, 0, 4);
-  // Magic bytes "glTF" (0x67, 0x6c, 0x54, 0x46)
+  // Binary glTF 2.0 magic header: "glTF" (0x67, 0x6c, 0x54, 0x46)
   if (view[0] !== 0x67 || view[1] !== 0x6c || view[2] !== 0x54 || view[3] !== 0x46) {
     const sig = Array.from(view)
       .map((b) => b.toString(16).padStart(2, '0'))
@@ -58,7 +87,10 @@ function validateGlbMagic(buf: ArrayBuffer, label: string): ArrayBuffer {
 async function readLocalFileArrayBuffer(localUri: string): Promise<ArrayBuffer> {
   const file = new File(localUri);
   const bytes = await file.bytes();
-  // Always slice exact view bounds in case native TypedArray shares a larger backing ArrayBuffer
+  if (!bytes || bytes.byteLength === 0) {
+    throw new Error(`Expo File.bytes() returned 0 bytes for ${localUri}`);
+  }
+  // Always slice exact TypedArray view bounds so GLTFLoader receives a clean exact-length ArrayBuffer
   if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
     return bytes.buffer as ArrayBuffer;
   }
@@ -66,6 +98,9 @@ async function readLocalFileArrayBuffer(localUri: string): Promise<ArrayBuffer> 
 }
 
 async function fetchUrlArrayBuffer(url: string, label: string): Promise<ArrayBuffer> {
+  if (typeof url !== 'string' || url.length === 0) {
+    throw new Error(`Invalid empty URI when fetching 3D asset '${label}'`);
+  }
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} fetching 3D asset '${label}' from ${url}`);
@@ -73,64 +108,83 @@ async function fetchUrlArrayBuffer(url: string, label: string): Promise<ArrayBuf
   return res.arrayBuffer();
 }
 
-async function fetchModuleArrayBuffer(key: ModelAssetKey, moduleRef: number): Promise<ArrayBuffer> {
+async function fetchModuleArrayBuffer(
+  key: ModelAssetKey,
+  moduleRef: number
+): Promise<{ buffer: ArrayBuffer; resolvedVia: string }> {
   const asset = Asset.fromModule(moduleRef);
-  if (Platform.OS === 'web') {
-    const buf = await fetchUrlArrayBuffer(asset.uri, key);
-    return validateGlbMagic(buf, key);
+  if (!asset) {
+    throw new Error(`Asset.fromModule(${String(moduleRef)}) returned null/undefined for '${key}'`);
   }
 
-  // iOS & Android: resilient multi-path loader (Expo Asset cache -> File.bytes -> fetch localUri -> fetch asset.uri)
-  const errors: string[] = [];
-  let localUri: string | null = asset.localUri || null;
+  const assetUri = typeof asset.uri === 'string' ? asset.uri : '';
 
-  try {
-    await asset.downloadAsync();
-    localUri = asset.localUri || asset.uri || null;
-  } catch (err: any) {
-    errors.push(`downloadAsync: ${err?.message || String(err)}`);
-    localUri = asset.localUri || asset.uri || null;
+  if (Platform.OS === 'web') {
+    const buf = await fetchUrlArrayBuffer(assetUri, key);
+    return { buffer: validateGlbMagic(buf, key), resolvedVia: 'web_fetch' };
+  }
+
+  // Native iOS & Android: resilient multi-path loader with strict string guards
+  const errors: string[] = [];
+  let localUri: string = typeof asset.localUri === 'string' ? asset.localUri : '';
+
+  if (!localUri) {
+    try {
+      await asset.downloadAsync();
+      localUri =
+        typeof asset.localUri === 'string' && asset.localUri.length > 0
+          ? asset.localUri
+          : assetUri;
+    } catch (err: any) {
+      errors.push(`downloadAsync: ${err?.message || String(err)}`);
+      localUri =
+        typeof asset.localUri === 'string' && asset.localUri.length > 0
+          ? asset.localUri
+          : assetUri;
+    }
   }
 
   // Path 1: Local file:// URI via Expo SDK 58 File.bytes()
-  if (localUri && localUri.startsWith('file://')) {
+  if (typeof localUri === 'string' && localUri.startsWith('file://')) {
     try {
       const buf = await readLocalFileArrayBuffer(localUri);
-      return validateGlbMagic(buf, key);
+      return { buffer: validateGlbMagic(buf, key), resolvedVia: 'expo_file_bytes' };
     } catch (err: any) {
       errors.push(`File.bytes(${localUri}): ${err?.message || String(err)}`);
     }
 
-    // Path 2: Fallback fetch() on file:// URI (supported by RN/Expo fetch on iOS)
+    // Path 2: Fallback fetch() on file:// URI
     try {
       const buf = await fetchUrlArrayBuffer(localUri, key);
-      return validateGlbMagic(buf, key);
+      return { buffer: validateGlbMagic(buf, key), resolvedVia: 'native_fetch_file' };
     } catch (err: any) {
       errors.push(`fetch(localUri): ${err?.message || String(err)}`);
     }
   }
 
-  // Path 3: Direct HTTP(S) fetch (Metro dev server or remote bundle URI)
-  const fetchCandidate =
-    localUri && (localUri.startsWith('http://') || localUri.startsWith('https://'))
+  // Path 3: Direct HTTP(S) fetch (Metro dev server or remote CDN asset URI)
+  const httpCandidate =
+    typeof localUri === 'string' && (localUri.startsWith('http://') || localUri.startsWith('https://'))
       ? localUri
-      : asset.uri;
+      : assetUri;
 
-  if (fetchCandidate) {
+  if (typeof httpCandidate === 'string' && httpCandidate.length > 0) {
     try {
-      const buf = await fetchUrlArrayBuffer(fetchCandidate, key);
-      return validateGlbMagic(buf, key);
+      const buf = await fetchUrlArrayBuffer(httpCandidate, key);
+      return { buffer: validateGlbMagic(buf, key), resolvedVia: 'native_fetch_http' };
     } catch (err: any) {
-      errors.push(`fetch(${fetchCandidate}): ${err?.message || String(err)}`);
+      errors.push(`fetch(${httpCandidate}): ${err?.message || String(err)}`);
     }
   }
 
   throw new Error(
-    `Failed to load native GLB '${key}' (uri=${asset.uri}, localUri=${asset.localUri}): ${errors.join(' | ')}`
+    `Failed to read native GLB '${key}' (uri=${assetUri || 'empty'}, localUri=${localUri || 'empty'}): ${errors.join(' | ')}`
   );
 }
 
-function parseGlbBuffer(buffer: ArrayBuffer): Promise<GLTF> {
+function parseGlbBuffer(buffer: ArrayBuffer, key: ModelAssetKey): Promise<GLTF> {
+  // Always ensure TextDecoder, navigator.userAgent, and self are present right before GLTFParser runs!
+  ensureNative3DPolyfills();
   const loader = getGltfLoader();
   return new Promise((resolve, reject) => {
     try {
@@ -138,10 +192,16 @@ function parseGlbBuffer(buffer: ArrayBuffer): Promise<GLTF> {
         buffer,
         '',
         (gltf) => resolve(gltf),
-        (err) => reject(err instanceof Error ? err : new Error(String(err)))
+        (err) => {
+          const e = err instanceof Error ? err : new Error(String(err));
+          reject(new Error(`GLTFLoader.parse('${key}.glb') failed: ${e.message}`));
+        }
       );
     } catch (syncErr) {
-      reject(syncErr instanceof Error ? syncErr : new Error(String(syncErr)));
+      const e = syncErr instanceof Error ? syncErr : new Error(String(syncErr));
+      const wrapped = new Error(`GLTFLoader.parse('${key}.glb') threw: ${e.message}`);
+      if (e.stack) wrapped.stack = e.stack;
+      reject(wrapped);
     }
   });
 }
@@ -156,32 +216,76 @@ export function loadGlbAsset(key: ModelAssetKey): Promise<LoadedGlbAsset> {
 
   const task = (async () => {
     const t0 = Date.now();
-    ensureNative3DPolyfills();
-    const buf = await fetchModuleArrayBuffer(key, MODEL_MODULES[key]);
-    const gltf = await parseGlbBuffer(buf);
+    let stage = 'polyfills';
+    recordAssetDiagnostic(key, { key, status: 'loading', stage });
 
-    let meshCount = 0;
-    gltf.scene.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (mesh.isMesh) {
-        meshCount += 1;
-        mesh.frustumCulled = true;
-      }
-    });
+    try {
+      ensureNative3DPolyfills();
 
-    console.log(
-      `[CampusLine3D:asset] Loaded '${key}.glb' (${buf.byteLength}B, ${meshCount} meshes, ${(gltf.animations || []).length} clips) in ${Date.now() - t0}ms`
-    );
+      stage = 'fetch_binary';
+      const { buffer, resolvedVia } = await fetchModuleArrayBuffer(key, MODEL_MODULES[key]);
 
-    return {
-      scene: gltf.scene,
-      animations: gltf.animations || [],
-    };
-  })().catch((err) => {
-    console.error(`[CampusLine3D:asset] Failed loading '${key}.glb':`, err?.message || err);
-    gltfCache.delete(key);
-    throw err;
-  });
+      stage = 'gltf_parse';
+      const gltf = await parseGlbBuffer(buffer, key);
+
+      stage = 'finalize_scene';
+      let meshCount = 0;
+      gltf.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          meshCount += 1;
+          mesh.frustumCulled = true;
+          // Ensure UV2 exists when UV1 exists so baked aoMap channels work without warnings
+          const geo = mesh.geometry;
+          if (geo && geo.attributes?.uv && !geo.attributes.uv1) {
+            geo.setAttribute('uv1', geo.attributes.uv);
+          }
+        }
+      });
+
+      const loadMs = Date.now() - t0;
+      const animCount = (gltf.animations || []).length;
+      recordAssetDiagnostic(key, {
+        key,
+        status: 'loaded',
+        resolvedVia,
+        byteLength: buffer.byteLength,
+        meshCount,
+        animationCount: animCount,
+        loadMs,
+        stage: 'ready',
+      });
+
+      console.log(
+        `[CampusLine3D:asset] Loaded '${key}.glb' via ${resolvedVia} (${buffer.byteLength}B, ${meshCount} meshes, ${animCount} clips) in ${loadMs}ms`
+      );
+
+      return {
+        key,
+        scene: gltf.scene,
+        animations: gltf.animations || [],
+        byteLength: buffer.byteLength,
+        meshCount,
+        resolvedVia,
+      };
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const stack = err instanceof Error ? err.stack : undefined;
+      recordAssetDiagnostic(key, {
+        key,
+        status: 'failed',
+        stage,
+        errorMessage: msg,
+        errorStack: stack,
+      });
+      console.error(
+        `[CampusLine3D:asset] Failed loading '${key}.glb' at stage=${stage}: ${msg}`,
+        stack ? `\n${stack.split('\n').slice(0, 6).join('\n')}` : ''
+      );
+      gltfCache.delete(key);
+      throw err;
+    }
+  })();
 
   gltfCache.set(key, task);
   return task;
@@ -190,10 +294,16 @@ export function loadGlbAsset(key: ModelAssetKey): Promise<LoadedGlbAsset> {
 /**
  * Properly clones a loaded GLB (including SkinnedMesh skeleton bindings via SkeletonUtils.clone)
  * and creates a dedicated AnimationMixer + named clip map.
+ * Optionally clones & enhances materials via callback so per-instance shaders/tints stay isolated.
  */
 export function cloneGlbInstance(
   asset: LoadedGlbAsset,
-  opts?: { castShadow?: boolean; receiveShadow?: boolean }
+  opts?: {
+    castShadow?: boolean;
+    receiveShadow?: boolean;
+    cloneMaterials?: boolean;
+    onMaterial?: (mat: THREE.MeshStandardMaterial, meshName: string) => void;
+  }
 ): {
   root: THREE.Object3D;
   mixer: THREE.AnimationMixer;
@@ -208,6 +318,20 @@ export function cloneGlbInstance(
       // Avoid skinned bounding-box frustum pop-out during large animations like parachute deployment
       if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
         mesh.frustumCulled = false;
+      }
+      if (opts?.cloneMaterials || opts?.onMaterial) {
+        const applyMat = (m: THREE.Material) => {
+          const cloned = opts?.cloneMaterials ? m.clone() : m;
+          if (opts?.onMaterial && (cloned as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+            opts.onMaterial(cloned as THREE.MeshStandardMaterial, mesh.name || cloned.name || '');
+          }
+          return cloned;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(applyMat);
+        } else if (mesh.material) {
+          mesh.material = applyMat(mesh.material);
+        }
       }
     }
   });

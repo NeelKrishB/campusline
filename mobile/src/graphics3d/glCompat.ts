@@ -22,6 +22,8 @@ export interface Scene3DDiagnostic {
   supportedExtensionsCount?: number;
   hasColorBufferFloat?: boolean;
   hasTextDecoderPolyfill?: boolean;
+  hasUserAgentPolyfill?: boolean;
+  loadedAssets?: string[];
   firstFrameMs?: number;
   errorStage?: string;
   errorMessage?: string;
@@ -33,7 +35,8 @@ declare global {
   var __CAMPUSLINE_3D_DIAGNOSTICS__: Record<string, Scene3DDiagnostic> | undefined;
 }
 
-let polyfillApplied = false;
+let textDecoderPolyfilled = false;
+let userAgentPolyfilled = false;
 
 /**
  * Pure-JS UTF-8 decoder fallback for Hermes / React Native 0.88 / Expo SDK 58.
@@ -41,7 +44,6 @@ let polyfillApplied = false;
  * Expo's winter runtime registers `TextDecoderStream`, NOT `TextDecoder`.
  * Three.js `GLTFLoader` (`GLTFBinaryExtension`) unconditionally calls
  * `new TextDecoder().decode(uint8Array)` to decode the JSON chunk of every `.glb` file.
- * Without a working `globalThis.TextDecoder`, EVERY `.glb` load throws on native iOS/Android.
  */
 class NativeUtf8TextDecoder {
   readonly encoding: string;
@@ -71,7 +73,6 @@ class NativeUtf8TextDecoder {
     if (len === 0) return '';
 
     let i = 0;
-    // Strip UTF-8 BOM unless ignoreBOM is true
     if (!this.ignoreBOM && len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
       i = 3;
     }
@@ -130,35 +131,106 @@ class NativeUtf8TextDecoder {
   }
 }
 
+export interface NativePolyfillStatus {
+  hasTextDecoderPolyfill: boolean;
+  hasUserAgentPolyfill: boolean;
+}
+
 /**
- * Ensures `globalThis.TextDecoder` works on Hermes / iOS / Android for Three.js GLTFLoader.
- * Returns true if the pure-JS polyfill was installed.
+ * Ensures every browser global assumed by Three.js 0.174 + GLTFLoader exists on React Native 0.88 / Hermes:
+ * 1. `globalThis.TextDecoder` (Hermes/Expo 58 registers TextDecoderStream, NOT TextDecoder).
+ * 2. `globalThis.navigator.userAgent` (RN 0.88 defines `navigator = { product: 'ReactNative' }` with
+ *    `userAgent === undefined`, causing `GLTFLoader.js:2584` `userAgent.match(/Version\/(\d+)/)` to
+ *    throw `TypeError: Cannot read property 'match' of undefined` on every single GLB parse!).
+ * 3. `globalThis.self` (used by `GLTFLoader.js:3277` `self.URL || self.webkitURL`).
  */
-export function ensureNative3DPolyfills(): boolean {
-  let needsPolyfill = typeof globalThis.TextDecoder !== 'function';
-  if (!needsPolyfill) {
+export function ensureNative3DPolyfills(): NativePolyfillStatus {
+  // 1. UTF-8 TextDecoder polyfill
+  let needsTextDecoder = typeof globalThis.TextDecoder !== 'function';
+  if (!needsTextDecoder) {
     try {
       const sample = new Uint8Array([103, 108, 84, 70]); // "glTF"
-      const decoded = new globalThis.TextDecoder('utf-8').decode(sample);
-      if (decoded !== 'glTF') {
-        needsPolyfill = true;
+      if (new globalThis.TextDecoder('utf-8').decode(sample) !== 'glTF') {
+        needsTextDecoder = true;
       }
     } catch {
-      needsPolyfill = true;
+      needsTextDecoder = true;
     }
   }
-
-  if (needsPolyfill) {
+  if (needsTextDecoder) {
     (globalThis as unknown as { TextDecoder: typeof NativeUtf8TextDecoder }).TextDecoder =
       NativeUtf8TextDecoder;
-    if (!polyfillApplied) {
-      polyfillApplied = true;
+    if (!textDecoderPolyfilled) {
+      textDecoderPolyfilled = true;
       console.log('[CampusLine3D:compat] Installed native UTF-8 TextDecoder polyfill for GLTFLoader');
     }
-    return true;
   }
 
-  return polyfillApplied;
+  // 2. navigator.userAgent polyfill (CRITICAL fix for GLTFLoader.js:2584 `userAgent.match(...)` crash on iOS/Android!)
+  const g = globalThis as unknown as Record<string, any>;
+  const defaultUA = `CampusLine/1.0 (ReactNative; ${Platform.OS})`;
+  if (typeof g.navigator === 'undefined' || g.navigator === null) {
+    try {
+      Object.defineProperty(g, 'navigator', {
+        value: { product: 'ReactNative', userAgent: defaultUA },
+        configurable: true,
+        writable: true,
+      });
+      userAgentPolyfilled = true;
+      console.log(`[CampusLine3D:compat] Installed global navigator.userAgent="${defaultUA}"`);
+    } catch {}
+  } else if (typeof g.navigator.userAgent !== 'string') {
+    let patched = false;
+    try {
+      g.navigator.userAgent = defaultUA;
+      patched = typeof g.navigator.userAgent === 'string';
+    } catch {}
+    if (!patched) {
+      try {
+        Object.defineProperty(g.navigator, 'userAgent', {
+          value: defaultUA,
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        patched = typeof g.navigator.userAgent === 'string';
+      } catch {}
+    }
+    if (!patched) {
+      try {
+        // Fallback: wrap navigator object if original property was non-configurable on RN host object
+        const cloned = Object.create(g.navigator);
+        Object.defineProperty(cloned, 'userAgent', {
+          value: defaultUA,
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        Object.defineProperty(g, 'navigator', {
+          value: cloned,
+          configurable: true,
+          writable: true,
+        });
+        patched = typeof g.navigator.userAgent === 'string';
+      } catch {}
+    }
+    if (patched && !userAgentPolyfilled) {
+      userAgentPolyfilled = true;
+      console.log(`[CampusLine3D:compat] Patched navigator.userAgent="${defaultUA}" for GLTFLoader`);
+    }
+  }
+
+  // 3. globalThis.self fallback (used by GLTFLoader texture blob URL handling if ever reached)
+  if (typeof g.self === 'undefined') {
+    try {
+      g.self = globalThis;
+    } catch {}
+  }
+
+  return {
+    hasTextDecoderPolyfill: textDecoderPolyfilled,
+    hasUserAgentPolyfill: userAgentPolyfilled,
+  };
 }
 
 export interface NativeGLCapabilitiesReport {
@@ -197,7 +269,6 @@ export function patchExpoGLContext(gl: ExpoWebGLRenderingContext): NativeGLCapab
         if (pname === UNPACK_FLIP_Y_WEBGL || pname === UNPACK_ALIGNMENT) {
           return origPixelStorei(pname, param);
         }
-        // Silently ignore UNPACK_PREMULTIPLY_ALPHA_WEBGL / UNPACK_COLORSPACE_CONVERSION_WEBGL / UNPACK_ROW_LENGTH
       }) as typeof gl.pixelStorei;
     }
 
@@ -223,22 +294,22 @@ export function patchExpoGLContext(gl: ExpoWebGLRenderingContext): NativeGLCapab
     }
 
     if (typeof anyGl.texImage3D === 'function') {
-      const origTexImage3D = anyGl.texImage3D.bind(gl);
+      const origTexImage3D = anyGl.texImage3D as (...args: any[]) => unknown;
       anyGl.texImage3D = (...args: any[]) => {
         if (args.length >= 10 && args[9] === undefined) {
           args[9] = null;
         }
-        return origTexImage3D(...args);
+        return origTexImage3D.apply(gl, args);
       };
     }
 
     if (typeof anyGl.texSubImage3D === 'function') {
-      const origTexSubImage3D = anyGl.texSubImage3D.bind(gl);
+      const origTexSubImage3D = anyGl.texSubImage3D as (...args: any[]) => unknown;
       anyGl.texSubImage3D = (...args: any[]) => {
         if (args.length >= 11 && args[10] === undefined) {
           args[10] = null;
         }
-        return origTexSubImage3D(...args);
+        return origTexSubImage3D.apply(gl, args);
       };
     }
 
