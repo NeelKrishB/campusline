@@ -224,10 +224,23 @@ export function createLondonEyeController(
         leg.castShadow = true;
         eyeGroup.add(leg);
 
-        // Concrete riverside caisson pier base
+        // Concrete riverside caisson pier base + grounded contact shadow disc
         const pier = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.35, 2.2, 12), bankMat);
         pier.position.set(lx, footY - 0.5, footZ);
         eyeGroup.add(pier);
+
+        const pierShadow = new THREE.Mesh(
+          new THREE.CircleGeometry(1.85, 16),
+          new THREE.MeshBasicMaterial({
+            color: 0x050814,
+            transparent: true,
+            opacity: 0.28,
+            depthWrite: false,
+          })
+        );
+        pierShadow.rotation.x = -Math.PI / 2;
+        pierShadow.position.set(lx, footY + 0.32, footZ);
+        eyeGroup.add(pierShadow);
 
         // Diagonal tension backstay steel cables anchoring the hub behind the A-frame
         const anchor = new THREE.Vector3(lx * 1.45, footY + 0.2, footZ + 5.8);
@@ -374,8 +387,59 @@ export function createLondonEyeController(
       highlightRing.rotation.y = Math.PI / 2;
       eyeGroup.add(highlightRing);
 
-      // Load our Blender-authored `london_eye_capsule.glb` with LOD count (24 high / 16 medium / 12 low)
-      const capsuleAsset = await loadGlbAsset('london_eye_capsule');
+      // Load our Blender-authored `london_eye_capsule.glb` (with procedural 3D glass ovoid safety net
+      // so the full 3D London Eye never collapses to 2D even if an individual asset fails to resolve)
+      let capsuleAsset: Awaited<ReturnType<typeof loadGlbAsset>> | null = null;
+      try {
+        capsuleAsset = await loadGlbAsset('london_eye_capsule');
+      } catch (err) {
+        console.warn(
+          '[CampusLine3D:london_eye] Falling back to procedural 3D glass capsules:',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+
+      const fallbackPodGlassGeo = capsuleAsset ? null : new THREE.SphereGeometry(0.76, 16, 12);
+      const fallbackPodRingGeo = capsuleAsset ? null : new THREE.TorusGeometry(0.75, 0.048, 8, 22);
+      const fallbackPodFloorGeo = capsuleAsset ? null : new THREE.BoxGeometry(1.38, 0.14, 0.86);
+      const fallbackPodGlassMat = capsuleAsset
+        ? null
+        : new THREE.MeshStandardMaterial({
+            color: 0xcbe8ff,
+            roughness: 0.08,
+            metalness: 0.18,
+            transparent: true,
+            opacity: 0.56,
+            envMapIntensity: 1.5,
+          });
+      const fallbackPodBenchMat = capsuleAsset
+        ? null
+        : new THREE.MeshStandardMaterial({ color: 0xb4824c, roughness: 0.55 });
+
+      const buildFallbackCapsule = () => {
+        const g = new THREE.Group();
+        const shell = new THREE.Mesh(fallbackPodGlassGeo!, fallbackPodGlassMat!);
+        shell.scale.set(1.42, 0.96, 0.96);
+        g.add(shell);
+
+        const base = new THREE.Mesh(fallbackPodFloorGeo!, darkSteelMat);
+        base.position.y = -0.56;
+        g.add(base);
+
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.18, 0.34), fallbackPodBenchMat!);
+        bench.position.y = -0.34;
+        g.add(bench);
+
+        for (const rx of [-0.52, 0, 0.52]) {
+          const ring = new THREE.Mesh(fallbackPodRingGeo!, whiteSteelMat);
+          ring.rotation.y = Math.PI / 2;
+          ring.position.x = rx;
+          ring.scale.setScalar(rx === 0 ? 1.0 : 0.84);
+          g.add(ring);
+        }
+        return g;
+      };
+
       const lodCapsuleCount = quality === 'high' ? CAPSULE_COUNT : quality === 'medium' ? 16 : 12;
       const lodRadPerPod = (Math.PI * 2) / lodCapsuleCount;
       capsuleHolders.length = 0;
@@ -387,14 +451,21 @@ export function createLondonEyeController(
           Math.sin(ang) * (WHEEL_RADIUS + 0.92),
           0
         );
-        const { root: podModel } = cloneGlbInstance(capsuleAsset, {
-          castShadow: quality === 'high' && i % 2 === 0,
-          receiveShadow: false,
-        });
-        // Rotate capsule so ovoid viewing axis faces parallel to wheel axis (authentic London Eye cantilever!)
-        podModel.rotation.y = Math.PI / 2;
-        podModel.scale.setScalar(1.08);
-        holder.add(podModel);
+        if (capsuleAsset) {
+          const { root: podModel } = cloneGlbInstance(capsuleAsset, {
+            castShadow: quality === 'high' && renderer.shadowMap.enabled && i % 2 === 0,
+            receiveShadow: false,
+          });
+          // Rotate capsule so ovoid viewing axis faces parallel to wheel axis (authentic London Eye cantilever!)
+          podModel.rotation.y = Math.PI / 2;
+          podModel.scale.setScalar(1.08);
+          holder.add(podModel);
+        } else {
+          const podModel = buildFallbackCapsule();
+          podModel.rotation.y = Math.PI / 2;
+          podModel.scale.setScalar(1.08);
+          holder.add(podModel);
+        }
         wheelRotor.add(holder);
         capsuleHolders.push(holder);
       }
@@ -442,7 +513,7 @@ export function createLondonEyeController(
 
       // PALACE OF WESTMINSTER & BIG BEN (ELIZABETH TOWER) on the north bank
       const westminster = new THREE.Group();
-      westminster.position.set(16.5, 0, -40);
+      westminster.position.set(-14.0, 0, -46);
       rootGroup.add(westminster);
 
       // Palace gothic riverside wing
@@ -619,10 +690,25 @@ export function createLondonEyeController(
       nightLightsGroup.visible = isDark;
       rootGroup.add(nightLightsGroup);
 
-      // Initial camera placement
+      // Initial responsive camera framing (portrait iPhone 14 Pro gets wider FOV so entire wheel + Thames + Big Ben shine!)
+      const initPortrait = ctx.width / Math.max(ctx.height, 1) < 0.85;
+      camera.fov = initPortrait ? 56 : 46;
+      camera.aspect = Math.max(ctx.width, 1) / Math.max(ctx.height, 1);
+      camera.updateProjectionMatrix();
+      camPos.set(initPortrait ? 19.5 : 15.8, initPortrait ? 14.0 : 12.9, initPortrait ? 31.5 : 18.8);
+      camLook.set(initPortrait ? -0.4 : 0.4, initPortrait ? 11.8 : 12.2, initPortrait ? -3.8 : -2.8);
       camera.position.copy(camPos);
       camera.lookAt(camLook);
       applyThemeMaterials(isDark);
+    },
+
+    onResize(width: number, height: number, ctx: Scene3DContext) {
+      const isPortrait = width / Math.max(height, 1) < 0.85;
+      const targetFov = isPortrait ? 56 : 46;
+      if (ctx.camera.fov !== targetFov) {
+        ctx.camera.fov = targetFov;
+        ctx.camera.updateProjectionMatrix();
+      }
     },
 
     update(dt: number, elapsed: number, ctx: Scene3DContext) {
@@ -683,6 +769,11 @@ export function createLondonEyeController(
 
       // 6. Cinematic Camera Framing (Responsive Portrait vs Landscape + Empty Front-View Swing!)
       const isPortrait = ctx.width / Math.max(ctx.height, 1) < 0.85;
+      const desiredFov = isPortrait ? 56 : 46;
+      if (ctx.camera.fov !== desiredFov) {
+        ctx.camera.fov = desiredFov;
+        ctx.camera.updateProjectionMatrix();
+      }
       const targetEmpty = state.emptyMode ? 1 : 0;
       emptyBlend += (targetEmpty - emptyBlend) * Math.min(1, dt * 4.2);
 
@@ -691,19 +782,19 @@ export function createLondonEyeController(
       const swayY = Math.cos(elapsed * 0.28) * 0.28;
       const swipeParallax = Math.sin(state.wheelPos * 0.45) * 0.65;
 
-      // Side / 3-quarter hero view (capsules prominent on left/center-left, Thames + Big Ben right/bg)
-      const heroX = (isPortrait ? 16.5 : 15.8) + swayX - state.zoomProgress * 3.4;
-      const heroY = 12.9 + swayY + swipeParallax * 0.35;
-      const heroZ = (isPortrait ? 24.5 : 18.8) - state.zoomProgress * 4.5;
+      // Side / 3-quarter hero view (entire 3D wheel, spokes, 24 capsules, Thames & Big Ben cleanly framed!)
+      const heroX = (isPortrait ? 19.5 : 15.8) + swayX - state.zoomProgress * 3.6;
+      const heroY = (isPortrait ? 14.0 : 12.9) + swayY + swipeParallax * 0.35;
+      const heroZ = (isPortrait ? 31.5 : 18.8) - state.zoomProgress * 5.2;
 
-      const heroLookX = (isPortrait ? 0.6 : 0.4) + state.zoomProgress * 2.2;
-      const heroLookY = 12.2 + swipeParallax * 0.2;
-      const heroLookZ = -2.8;
+      const heroLookX = (isPortrait ? -0.4 : 0.4) + state.zoomProgress * 2.2;
+      const heroLookY = (isPortrait ? 11.8 : 12.2) + swipeParallax * 0.2;
+      const heroLookZ = isPortrait ? -3.8 : -2.8;
 
       // Iconic Front-Facing Symmetrical View when 0 matching events exist!
       const frontX = WHEEL_CENTER.x + swayX * 0.8;
       const frontY = WHEEL_CENTER.y + 0.6 + swayY * 0.5;
-      const frontZ = isPortrait ? 33.0 : 28.5;
+      const frontZ = isPortrait ? 38.0 : 28.5;
 
       const frontLookX = WHEEL_CENTER.x;
       const frontLookY = WHEEL_CENTER.y - 0.5;

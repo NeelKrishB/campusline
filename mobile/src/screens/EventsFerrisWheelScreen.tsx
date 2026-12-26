@@ -641,8 +641,10 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           </View>
 
           <View style={styles.swipeHint}>
-            <Ionicons name="swap-vertical" size={14} color="#FDE68A" />
-            <Text style={styles.swipeHintText}>Swipe vertically to rotate 3D wheel · Tap capsule card to board</Text>
+            <Ionicons name="swap-vertical" size={13} color="#FDE68A" />
+            <Text style={styles.swipeHintText} numberOfLines={1}>
+              Swipe up/down to spin 3D wheel · Tap card to open
+            </Text>
           </View>
         </View>
       )}
@@ -766,8 +768,8 @@ const styles = StyleSheet.create({
     zIndex: 5,
   },
   topBar: {
-    paddingTop: 42,
-    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'ios' ? 56 : 42,
+    paddingHorizontal: 14,
     zIndex: 30,
     maxWidth: 740,
     width: '100%',
@@ -775,9 +777,9 @@ const styles = StyleSheet.create({
   },
   topTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
   kicker: {
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '900',
-    letterSpacing: 1.3,
+    letterSpacing: 1.1,
     color: '#FDE68A',
     backgroundColor: 'rgba(15, 23, 42, 0.66)',
     paddingHorizontal: 8,
@@ -787,7 +789,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   screenTitle: {
-    fontSize: 24,
+    fontSize: 21,
     fontWeight: '900',
     color: '#FFFFFF',
     textShadowColor: 'rgba(15, 23, 42, 0.72)',
@@ -795,8 +797,8 @@ const styles = StyleSheet.create({
     textShadowRadius: 8,
     marginTop: 2,
   },
-  pillAction: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999 },
-  iconCircle: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  pillAction: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6.5, borderRadius: 999 },
+  iconCircle: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1 },
   toolBtn: { width: 42, height: 42, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
@@ -914,17 +916,18 @@ const styles = StyleSheet.create({
   podCounterPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1 },
   swipeHint: {
     position: 'absolute',
-    bottom: 84,
+    bottom: Platform.OS === 'ios' ? 92 : 84,
+    maxWidth: '92%',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     backgroundColor: 'rgba(11, 19, 43, 0.80)',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
     borderRadius: 999,
     zIndex: 35,
   },
-  swipeHintText: { color: '#FEF3C7', fontSize: 11, fontWeight: '700' },
+  swipeHintText: { color: '#FEF3C7', fontSize: 10.5, fontWeight: '700' },
   listCard: { borderRadius: 18, padding: 15, borderWidth: 1 },
   listFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.72)', justifyContent: 'flex-end' },

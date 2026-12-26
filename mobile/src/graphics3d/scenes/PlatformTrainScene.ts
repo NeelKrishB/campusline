@@ -80,7 +80,7 @@ export function createPlatformTrainController(accentHex: string): Scene3DControl
 
       keyLight = new THREE.DirectionalLight(isDark ? 0x9ec5ff : 0xfff6e5, isDark ? 1.45 : 2.1);
       keyLight.position.set(10, 24, 6);
-      if (quality !== 'low') {
+      if (quality !== 'low' && renderer.shadowMap.enabled) {
         keyLight.castShadow = true;
         keyLight.shadow.mapSize.set(1024, 1024);
         keyLight.shadow.camera.left = -14;

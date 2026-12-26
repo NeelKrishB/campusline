@@ -10,65 +10,227 @@ export interface DayNightLightRig {
   dispose: () => void;
 }
 
+// Cached CPU pixel buffers for Day & Night CubeUV environment maps (336x64 RGBA8 = 86 KB each)
+let cachedDayCubeUvBytes: Uint8Array | null = null;
+let cachedNightCubeUvBytes: Uint8Array | null = null;
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Generates an offline procedural IBL Environment Map via PMREMGenerator so metallic brass,
- * London Eye glass pods, stainless rails, and river water have crisp PBR specular reflections
- * on iOS, Android, and Web without downloading external HDRI files.
+ * Evaluates an analytic London-inspired sky + sun/moon + warm horizon + river bounce radiance
+ * for a unit reflection direction and roughness blur factor (0 = mirror sharp, 1 = diffuse).
  */
-export function buildProceduralEnvMap(renderer: THREE.WebGLRenderer, isDark: boolean): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envScene = new THREE.Scene();
+function sampleSkyRadiance(
+  dx: number,
+  dy: number,
+  dz: number,
+  blur: number,
+  isDark: boolean
+): [number, number, number] {
+  // Normalized sun/moon highlight direction
+  const sx = isDark ? -0.48 : 0.56;
+  const sy = isDark ? 0.62 : 0.64;
+  const sz = isDark ? -0.62 : -0.52;
+  const sunDot = Math.max(0, dx * sx + dy * sy + dz * sz);
 
-  const skyGeo = new THREE.SphereGeometry(20, 20, 12);
-  const skyMat = new THREE.MeshBasicMaterial({
-    color: isDark ? 0x0b1736 : 0x7dd3fc,
-    side: THREE.BackSide,
-  });
-  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+  // Soften elevation contrast as roughness/blur increases
+  const effY = lerp(dy, dy * 0.45 + 0.12, blur * 0.72);
 
-  // Warm sun / glowing moon specular highlight lobe
-  const discGeo = new THREE.SphereGeometry(2.6, 12, 8);
-  const discMat = new THREE.MeshBasicMaterial({
-    color: isDark ? 0xfef3c7 : 0xfff8dc,
-  });
-  const disc = new THREE.Mesh(discGeo, discMat);
-  disc.position.set(10, 9, -8);
-  envScene.add(disc);
+  let r: number;
+  let g: number;
+  let b: number;
 
-  // Horizon city glow / warm river bounce strip
-  const bandGeo = new THREE.CylinderGeometry(18, 18, 5, 24, 1, true);
-  const bandMat = new THREE.MeshBasicMaterial({
-    color: isDark ? 0xd97706 : 0xfde68a,
-    side: THREE.BackSide,
-    transparent: true,
-    opacity: isDark ? 0.55 : 0.48,
-  });
-  const band = new THREE.Mesh(bandGeo, bandMat);
-  band.position.y = -1.5;
-  envScene.add(band);
+  if (isDark) {
+    // Deep sapphire night zenith -> warm London horizon glow -> dark Thames bounce
+    if (effY >= 0) {
+      const midT = smoothstep(0.0, 0.34, effY);
+      const topT = smoothstep(0.24, 0.85, effY);
+      // Horizon warm amber-indigo -> mid navy -> deep twilight blue
+      r = lerp(lerp(0.36, 0.08, midT), 0.03, topT);
+      g = lerp(lerp(0.26, 0.15, midT), 0.07, topT);
+      b = lerp(lerp(0.24, 0.34, midT), 0.19, topT);
+    } else {
+      const groundT = smoothstep(0.0, -0.45, effY);
+      r = lerp(0.32, 0.04, groundT);
+      g = lerp(0.23, 0.07, groundT);
+      b = lerp(0.20, 0.14, groundT);
+    }
 
-  // Ground dark bounce
-  const groundGeo = new THREE.PlaneGeometry(40, 40);
-  const groundMat = new THREE.MeshBasicMaterial({
-    color: isDark ? 0x060b18 : 0x3b6998,
-    side: THREE.DoubleSide,
-  });
-  const ground = new THREE.Mesh(groundGeo, groundMat);
-  ground.rotation.x = Math.PI / 2;
-  ground.position.y = -6;
-  envScene.add(ground);
+    // Cool moonlight + warm riverside city rim specular lobe
+    const moonPower = lerp(42, 3.5, blur);
+    const moonSpec = Math.pow(sunDot, moonPower) * lerp(0.85, 0.28, blur);
+    const cityBand = Math.exp(-Math.pow((dy + 0.04) / lerp(0.14, 0.42, blur), 2)) * lerp(0.45, 0.22, blur);
+    r += moonSpec * 0.82 + cityBand * 0.88;
+    g += moonSpec * 0.90 + cityBand * 0.54;
+    b += moonSpec * 1.0 + cityBand * 0.18;
+  } else {
+    // Bright crisp daylight sky -> golden sunlit horizon -> reflective Thames blue bounce
+    if (effY >= 0) {
+      const midT = smoothstep(0.0, 0.30, effY);
+      const topT = smoothstep(0.22, 0.88, effY);
+      r = lerp(lerp(0.98, 0.46, midT), 0.16, topT);
+      g = lerp(lerp(0.89, 0.76, midT), 0.47, topT);
+      b = lerp(lerp(0.70, 0.96, midT), 0.82, topT);
+    } else {
+      const groundT = smoothstep(0.0, -0.5, effY);
+      r = lerp(0.84, 0.20, groundT);
+      g = lerp(0.80, 0.35, groundT);
+      b = lerp(0.70, 0.54, groundT);
+    }
 
-  const rt = pmrem.fromScene(envScene, 0.04);
-  pmrem.dispose();
-  skyGeo.dispose();
-  skyMat.dispose();
-  discGeo.dispose();
-  discMat.dispose();
-  bandGeo.dispose();
-  bandMat.dispose();
-  groundGeo.dispose();
-  groundMat.dispose();
-  return rt.texture;
+    // Crisp sun specular highlight lobe (widens smoothly with roughness)
+    const sunPower = lerp(64, 3.0, blur);
+    const sunSpec = Math.pow(sunDot, sunPower) * lerp(1.0, 0.32, blur);
+    r += sunSpec * 1.0;
+    g += sunSpec * 0.96;
+    b += sunSpec * 0.84;
+  }
+
+  return [clamp01(r), clamp01(g), clamp01(b)];
+}
+
+/**
+ * Generates raw RGBA8 pixels formatted in Three.js's exact `CubeUVReflectionMapping` atlas layout
+ * (maxMip = 4 -> 336x64: 7 roughness filter columns x 6 16x16 faces with 1px clamped border).
+ *
+ * CRITICAL FOR iOS / ANDROID `expo-gl`:
+ * - Uses `THREE.UnsignedByteType` (`GL_RGBA8`) instead of `THREE.HalfFloatType` (`GL_RGBA16F`).
+ * - Requires ZERO `EXT_color_buffer_float`, ZERO `PMREMGenerator`, and ZERO offscreen FBOs.
+ * - Because `mapping === THREE.CubeUVReflectionMapping`, Three.js `WebGLCubeUVMaps` uses this
+ *   texture directly in PBR shaders without ever invoking `PMREMGenerator`.
+ */
+function buildCubeUvPixelBuffer(isDark: boolean): Uint8Array {
+  if (isDark && cachedNightCubeUvBytes) return cachedNightCubeUvBytes;
+  if (!isDark && cachedDayCubeUvBytes) return cachedDayCubeUvBytes;
+
+  const FACE_SIZE = 16; // maxMip = 4 -> exp2(4) = 16
+  const WIDTH = 3 * 7 * FACE_SIZE; // 336
+  const HEIGHT = 4 * FACE_SIZE; // 64
+  const data = new Uint8Array(WIDTH * HEIGHT * 4);
+
+  // Pre-fill full buffer with soft ambient so lower unused rows (y = 32..63) never bleed black
+  const [ambR, ambG, ambB] = sampleSkyRadiance(0, 0.25, 0, 1.0, isDark);
+  const ambR8 = Math.round(ambR * 255);
+  const ambG8 = Math.round(ambG * 255);
+  const ambB8 = Math.round(ambB * 255);
+  for (let i = 0; i < WIDTH * HEIGHT; i++) {
+    const o = i * 4;
+    data[o] = ambR8;
+    data[o + 1] = ambG8;
+    data[o + 2] = ambB8;
+    data[o + 3] = 255;
+  }
+
+  // Fill all 7 roughness columns (filterInt = 0..6, sharpest mirror -> broadest diffuse)
+  for (let filterInt = 0; filterInt < 7; filterInt++) {
+    const blur = filterInt / 6;
+    const colBaseX = filterInt * 3 * FACE_SIZE;
+
+    for (let face = 0; face < 6; face++) {
+      const faceCol = face % 3;
+      const faceRow = face > 2 ? 1 : 0;
+      const x0 = colBaseX + faceCol * FACE_SIZE;
+      const y0 = faceRow * FACE_SIZE;
+
+      for (let ly = 0; ly < FACE_SIZE; ly++) {
+        // Match Three.js cube_uv_reflection_fragment: uv = getUV * (faceSize - 2) + 1
+        const v = Math.max(-1, Math.min(1, ((ly - 1) / (FACE_SIZE - 2)) * 2 - 1));
+        for (let lx = 0; lx < FACE_SIZE; lx++) {
+          const u = Math.max(-1, Math.min(1, ((lx - 1) / (FACE_SIZE - 2)) * 2 - 1));
+
+          // Inverse of Three.js getUV(direction, face)
+          let dx = 0;
+          let dy = 0;
+          let dz = 0;
+          switch (face) {
+            case 0: // +X
+              dx = 1;
+              dy = v;
+              dz = u;
+              break;
+            case 1: // +Y
+              dx = -u;
+              dy = 1;
+              dz = -v;
+              break;
+            case 2: // +Z
+              dx = -u;
+              dy = v;
+              dz = 1;
+              break;
+            case 3: // -X
+              dx = -1;
+              dy = v;
+              dz = -u;
+              break;
+            case 4: // -Y
+              dx = -u;
+              dy = -1;
+              dz = v;
+              break;
+            default: // 5: -Z
+              dx = u;
+              dy = v;
+              dz = -1;
+              break;
+          }
+
+          const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const [r, g, b] = sampleSkyRadiance(dx * invLen, dy * invLen, dz * invLen, blur, isDark);
+
+          const px = x0 + lx;
+          const py = y0 + ly;
+          const off = (py * WIDTH + px) * 4;
+          data[off] = Math.round(r * 255);
+          data[off + 1] = Math.round(g * 255);
+          data[off + 2] = Math.round(b * 255);
+          data[off + 3] = 255;
+        }
+      }
+    }
+  }
+
+  if (isDark) {
+    cachedNightCubeUvBytes = data;
+  } else {
+    cachedDayCubeUvBytes = data;
+  }
+  return data;
+}
+
+/**
+ * Generates an offline, extension-free procedural PBR IBL Environment Map (`CubeUVReflectionMapping`)
+ * backed by `THREE.UnsignedByteType` (`GL_RGBA8`).
+ * Works identically on iOS 27 `expo-gl`, Android `expo-gl`, Desktop Web, and Mobile Web
+ * with ZERO `EXT_color_buffer_float` / `HalfFloatType` / `PMREMGenerator` dependencies.
+ */
+export function buildProceduralEnvMap(
+  _renderer: THREE.WebGLRenderer,
+  isDark: boolean
+): THREE.Texture {
+  const bytes = buildCubeUvPixelBuffer(isDark);
+  const tex = new THREE.DataTexture(bytes, 336, 64, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.mapping = THREE.CubeUVReflectionMapping;
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -151,13 +313,13 @@ export function createDayNightRig(
   const hemi = new THREE.HemisphereLight(
     isDark ? 0x3b5998 : 0xdbf0ff,
     isDark ? 0x0b1224 : 0x5c5244,
-    isDark ? 0.9 : 1.15
+    isDark ? 0.95 : 1.2
   );
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(isDark ? 0x9ec5ff : 0xfff5dc, isDark ? 1.35 : 2.35);
+  const sun = new THREE.DirectionalLight(isDark ? 0x9ec5ff : 0xfff5dc, isDark ? 1.4 : 2.35);
   sun.position.set(28, 36, 22);
-  if (enableShadows) {
+  if (enableShadows && renderer.shadowMap.enabled) {
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.near = 2;
@@ -171,7 +333,7 @@ export function createDayNightRig(
   scene.add(sun);
 
   // Warm rim / bounce fill light (golden sunset bounce by day, warm London city glow by night)
-  const fill = new THREE.DirectionalLight(isDark ? 0xf59e0b : 0xffdf9e, isDark ? 0.95 : 0.65);
+  const fill = new THREE.DirectionalLight(isDark ? 0xf59e0b : 0xffdf9e, isDark ? 1.0 : 0.7);
   fill.position.set(-22, 10, -18);
   scene.add(fill);
 
@@ -189,14 +351,14 @@ export function createDayNightRig(
 
     hemi.color.setHex(dark ? 0x3b5998 : 0xdbf0ff);
     hemi.groundColor.setHex(dark ? 0x0b1224 : 0x5c5244);
-    hemi.intensity = dark ? 0.95 : 1.15;
+    hemi.intensity = dark ? 0.95 : 1.2;
 
     sun.color.setHex(dark ? 0x9ec5ff : 0xfff5dc);
-    sun.intensity = dark ? 1.35 : 2.35;
+    sun.intensity = dark ? 1.4 : 2.35;
     sun.position.set(dark ? -24 : 28, dark ? 32 : 36, dark ? -18 : 22);
 
     fill.color.setHex(dark ? 0xf59e0b : 0xffdf9e);
-    fill.intensity = dark ? 1.05 : 0.65;
+    fill.intensity = dark ? 1.05 : 0.7;
 
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.color.setHex(dark ? 0x0b1530 : 0xc6dff2);

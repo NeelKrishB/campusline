@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { Animated, Easing, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Scene3DViewport } from '../../graphics3d';
 import {
   createTicketCounterController,
@@ -125,7 +125,7 @@ const styles = StyleSheet.create({
   },
   viewportBox: {
     width: '100%',
-    height: 230,
+    height: Platform.OS === 'ios' ? 268 : 230,
     overflow: 'hidden',
   },
   fallbackBox: {
@@ -135,7 +135,7 @@ const styles = StyleSheet.create({
   },
   plaqueWrap: {
     position: 'absolute',
-    top: 10,
+    top: Platform.OS === 'ios' ? 54 : 10,
     left: 0,
     right: 0,
     alignItems: 'center',

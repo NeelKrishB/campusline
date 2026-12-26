@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -148,8 +149,13 @@ const MainShell: React.FC = () => {
                 accessibilityRole="tab"
                 accessibilityLabel={t.label}
               >
-                <Ionicons name={t.icon} size={21} color={active ? theme.primary : theme.textMuted} />
-                <Text style={{ fontSize: 10, fontWeight: active ? '900' : '700', color: active ? theme.primary : theme.textMuted, marginTop: 2 }}>
+                <Ionicons name={t.icon} size={20} color={active ? theme.primary : theme.textMuted} />
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                  style={{ fontSize: 9.5, fontWeight: active ? '900' : '700', color: active ? theme.primary : theme.textMuted, marginTop: 2 }}
+                >
                   {t.label}
                 </Text>
               </TouchableOpacity>
@@ -260,28 +266,28 @@ const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   tabBarOuter: {
     position: 'absolute',
-    left: 12,
-    right: 12,
-    bottom: 12,
+    left: 10,
+    right: 10,
+    bottom: Platform.OS === 'ios' ? 18 : 12,
     alignItems: 'center',
   },
   tabBar: {
     width: '100%',
     maxWidth: 560,
-    height: 64,
+    height: 62,
     borderRadius: 24,
     borderWidth: 1.4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     shadowColor: '#020617',
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.28,
     shadowRadius: 22,
     elevation: 14,
   },
-  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6 },
+  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 2 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.74)', justifyContent: 'flex-end' },
   notifCard: {
     borderTopLeftRadius: 28,

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, Easing, Modal, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Scene3DViewport } from '../../graphics3d';
 import { createParachuteSequenceController } from '../../graphics3d/scenes/ParachuteScene';
@@ -105,6 +105,7 @@ export const ParachuteBookingOverlay: React.FC<Props> = ({
         <Scene3DViewport
           sceneId="parachute_confirmation_3d"
           isDark={isDark}
+          style={StyleSheet.absoluteFill}
           controllerFactory={controllerFactory}
           fallback={<CityRiverBackdrop isDark={isDark} />}
         />
@@ -156,7 +157,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#050816', justifyContent: 'flex-end', alignItems: 'center' },
   topRow: {
     position: 'absolute',
-    top: 48,
+    top: Platform.OS === 'ios' ? 56 : 48,
     left: 16,
     right: 16,
     flexDirection: 'row',

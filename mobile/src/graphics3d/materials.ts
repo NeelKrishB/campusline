@@ -66,6 +66,7 @@ function makeCachedDataTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
+  tex.flipY = false;
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }

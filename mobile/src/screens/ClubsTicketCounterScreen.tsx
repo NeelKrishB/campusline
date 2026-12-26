@@ -722,11 +722,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                       <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 4 }} numberOfLines={2}>
                         {club.tagline || club.description}
                       </Text>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 10 }}>
+                        <Text style={{ fontSize: 10.5, fontWeight: '800', color, flexShrink: 0 }} numberOfLines={1}>
                           {club.member_count} {club.member_count === 1 ? 'member' : 'members'}
                         </Text>
-                        <Text style={{ fontSize: 10.5, fontWeight: '800', color: theme.textMuted }}>
+                        <Text
+                          style={{ fontSize: 10.5, fontWeight: '800', color: theme.textMuted, flexShrink: 1, textAlign: 'right' }}
+                          numberOfLines={1}
+                        >
                           {club.my_custom_title || (club.my_role ? club.my_role.replace('_', ' ') : 'Tear ticket →')}
                         </Text>
                       </View>
@@ -922,7 +925,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 14,
   },
-  clubHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
+  clubHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingTop: 56, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
   miniPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
   infoCard: { borderRadius: 20, padding: 16, borderWidth: 1 },
   metaTag: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, fontSize: 11.5, fontWeight: '800', overflow: 'hidden' },

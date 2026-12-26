@@ -1,7 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Dimensions, Platform, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import {
+  AppState,
+  Dimensions,
+  type LayoutChangeEvent,
+  PixelRatio,
+  Platform,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+} from 'react-native';
 import { GLView, type ExpoWebGLRenderingContext } from 'expo-gl';
 import * as THREE from 'three';
+import {
+  ensureNative3DPolyfills,
+  patchExpoGLContext,
+  record3DDiagnostic,
+} from './glCompat';
 import type { Scene3DContext, Scene3DController, ScenePerfMetrics, SceneQualityTier } from './types';
 
 interface Props {
@@ -41,10 +57,16 @@ function recordPerfMetrics(metrics: ScenePerfMetrics): void {
   }
 }
 
+function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message || err.name;
+  return String(err);
+}
+
 /**
  * Reusable Cross-Platform 3D WebGL / Expo-GL Viewport.
  * - Web: HTML5 <canvas> + WebGL2Renderer with ResizeObserver, context-loss recovery & FPS telemetry.
- * - iOS & Android: Expo SDK 58 <GLView> + Three.js WebGLRenderer + gl.endFrameEXP().
+ * - iOS 27 & Android: Expo SDK 58 <GLView> + patched ExpoWebGLRenderingContext + Three.js WebGLRenderer
+ *   with zero-extension CubeUV IBL, Hermes TextDecoder polyfill, dynamic resize sync, and structured diagnostics.
  * - Zero React re-renders inside the requestAnimationFrame loop.
  * - Automatically pauses when inactive, backgrounded, or hidden.
  */
@@ -60,6 +82,7 @@ export const Scene3DViewport: React.FC<Props> = ({
   pointerEvents = 'none',
 }) => {
   const [failed, setFailed] = useState(false);
+  const [failureDetail, setFailureDetail] = useState<string | null>(null);
   const quality = detectQualityTier(qualityProp);
 
   const isDarkRef = useRef(isDark);
@@ -75,9 +98,13 @@ export const Scene3DViewport: React.FC<Props> = ({
     isDarkRef.current = isDark;
     if (prev !== isDark && ctxRef.current && controllerRef.current?.onThemeChange) {
       ctxRef.current.isDark = isDark;
-      controllerRef.current.onThemeChange(isDark, ctxRef.current);
+      try {
+        controllerRef.current.onThemeChange(isDark, ctxRef.current);
+      } catch (err) {
+        console.error(`[CampusLine3D:${sceneId}] onThemeChange error:`, formatError(err));
+      }
     }
-  }, [isDark]);
+  }, [isDark, sceneId]);
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -95,6 +122,9 @@ export const Scene3DViewport: React.FC<Props> = ({
 
     let disposed = false;
     let rafId = 0;
+    const startWallMs = performance.now();
+
+    record3DDiagnostic(sceneId, { stage: 'mounted' });
 
     const canvas = document.createElement('canvas');
     canvas.style.width = '100%';
@@ -113,18 +143,24 @@ export const Scene3DViewport: React.FC<Props> = ({
         powerPreference: 'high-performance',
         preserveDrawingBuffer: false,
       });
-    } catch {
+    } catch (err) {
+      const msg = formatError(err);
+      record3DDiagnostic(sceneId, { stage: 'failed', errorStage: 'webgl_renderer', errorMessage: msg });
+      setFailureDetail(`webgl_renderer: ${msg}`);
       setFailed(true);
       return;
     }
 
     // Detect software WebGL rasterizers (e.g. SwiftShader / llvmpipe) to preserve responsive input & UI
     let isSoftwareGl = false;
+    let glVersion = 'webgl2';
+    let glRenderer = 'unknown';
     try {
       const glCtx = renderer.getContext();
+      glVersion = String(glCtx.getParameter(glCtx.VERSION) || 'webgl2');
       const dbg = glCtx.getExtension('WEBGL_debug_renderer_info');
-      const gpuName = dbg ? String(glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-      isSoftwareGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(gpuName);
+      glRenderer = dbg ? String(glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      isSoftwareGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
     } catch {}
 
     const effectiveQuality: SceneQualityTier = isSoftwareGl ? 'low' : quality;
@@ -141,6 +177,14 @@ export const Scene3DViewport: React.FC<Props> = ({
     const initW = Math.max(host.clientWidth || 360, 1);
     const initH = Math.max(host.clientHeight || 300, 1);
     renderer.setSize(initW, initH, false);
+
+    record3DDiagnostic(sceneId, {
+      stage: 'renderer_ready',
+      glVersion,
+      glRenderer,
+      drawingBufferWidth: initW,
+      drawingBufferHeight: initH,
+    });
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 450);
@@ -194,7 +238,8 @@ export const Scene3DViewport: React.FC<Props> = ({
     let elapsed = 0;
     let framesInWindow = 0;
     let windowStart = lastTime;
-    const minFrameGapMs = isSoftwareGl ? 38 : 0; // keep software-WebGL UI input snappy (~26fps cap), hardware GPUs uncapped 60fps+
+    let recordedFirstFrame = false;
+    const minFrameGapMs = isSoftwareGl ? 38 : 0;
 
     const loop = (now: number) => {
       if (disposed) return;
@@ -218,6 +263,14 @@ export const Scene3DViewport: React.FC<Props> = ({
       controller.update(dt, elapsed, ctx);
       renderer.render(scene, camera);
 
+      if (!recordedFirstFrame) {
+        recordedFirstFrame = true;
+        record3DDiagnostic(sceneId, {
+          stage: 'rendering',
+          firstFrameMs: Math.round(now - startWallMs),
+        });
+      }
+
       framesInWindow += 1;
       const spanMs = now - windowStart;
       if (spanMs >= 1000) {
@@ -238,15 +291,22 @@ export const Scene3DViewport: React.FC<Props> = ({
       }
     };
 
+    record3DDiagnostic(sceneId, { stage: 'scene_init_start' });
     Promise.resolve(controller.init(ctx))
       .then(() => {
         if (!disposed) {
+          record3DDiagnostic(sceneId, { stage: 'scene_ready' });
           lastTime = performance.now();
           rafId = requestAnimationFrame(loop);
         }
       })
-      .catch(() => {
-        if (!disposed) setFailed(true);
+      .catch((err) => {
+        const msg = formatError(err);
+        record3DDiagnostic(sceneId, { stage: 'failed', errorStage: 'scene_init', errorMessage: msg });
+        if (!disposed) {
+          setFailureDetail(`scene_init: ${msg}`);
+          setFailed(true);
+        }
       });
 
     return () => {
@@ -270,9 +330,14 @@ export const Scene3DViewport: React.FC<Props> = ({
   // =========================================================================
   const nativeCleanupRef = useRef<(() => void) | null>(null);
   const appActiveRef = useRef(true);
+  const layoutSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const nativeSyncSizeRef = useRef<((w: number, h: number) => void) | null>(null);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
+    ensureNative3DPolyfills();
+    record3DDiagnostic(sceneId, { stage: 'mounted' });
+
     const sub = AppState.addEventListener('change', (state) => {
       appActiveRef.current = state === 'active';
     });
@@ -280,18 +345,52 @@ export const Scene3DViewport: React.FC<Props> = ({
       sub.remove();
       nativeCleanupRef.current?.();
       nativeCleanupRef.current = null;
+      nativeSyncSizeRef.current = null;
     };
-  }, []);
+  }, [sceneId]);
+
+  const handleNativeLayout = (e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      layoutSizeRef.current = { width, height };
+      const scale = PixelRatio.get() || 1;
+      nativeSyncSizeRef.current?.(Math.round(width * scale), Math.round(height * scale));
+    }
+  };
 
   const handleNativeContextCreate = async (gl: ExpoWebGLRenderingContext) => {
     // Clean up previous context if remounted
     nativeCleanupRef.current?.();
 
+    const startWallMs = Date.now();
     let disposed = false;
     let rafId = 0;
 
-    const w = Math.max(gl.drawingBufferWidth || 1, 1);
-    const h = Math.max(gl.drawingBufferHeight || 1, 1);
+    // 1. Install Hermes TextDecoder polyfill & patch Expo-GL C++ guards BEFORE Three.js touches the context
+    const hasTextDecoderPolyfill = ensureNative3DPolyfills();
+    const glCaps = patchExpoGLContext(gl);
+
+    const win = Dimensions.get('window');
+    const scale = PixelRatio.get() || 1;
+    const fallbackW = Math.max(
+      Math.round((layoutSizeRef.current.width || win.width || 390) * scale),
+      1
+    );
+    const fallbackH = Math.max(
+      Math.round((layoutSizeRef.current.height || win.height || 844) * scale),
+      1
+    );
+
+    const w = Math.max(gl.drawingBufferWidth || fallbackW, 1);
+    const h = Math.max(gl.drawingBufferHeight || fallbackH, 1);
+
+    record3DDiagnostic(sceneId, {
+      stage: 'context_created',
+      ...glCaps,
+      drawingBufferWidth: w,
+      drawingBufferHeight: h,
+      hasTextDecoderPolyfill,
+    });
 
     const mockCanvas = {
       width: w,
@@ -311,7 +410,14 @@ export const Scene3DViewport: React.FC<Props> = ({
         antialias: true,
         alpha: transparent,
       });
-    } catch {
+    } catch (err) {
+      const msg = formatError(err);
+      record3DDiagnostic(sceneId, {
+        stage: 'failed',
+        errorStage: 'native_webgl_renderer',
+        errorMessage: msg,
+      });
+      setFailureDetail(`renderer: ${msg}`);
       setFailed(true);
       return;
     }
@@ -321,8 +427,14 @@ export const Scene3DViewport: React.FC<Props> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = quality === 'high';
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Keep offscreen shadow-map FBO passes disabled on native expo-gl for OpenGL ES 3.0 reliability & locked 60 FPS
+    renderer.shadowMap.enabled = false;
+
+    record3DDiagnostic(sceneId, {
+      stage: 'renderer_ready',
+      drawingBufferWidth: w,
+      drawingBufferHeight: h,
+    });
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 450);
@@ -341,9 +453,22 @@ export const Scene3DViewport: React.FC<Props> = ({
     const controller = factoryRef.current();
     controllerRef.current = controller;
 
+    const syncNativeSize = (nextW: number, nextH: number) => {
+      if (disposed || nextW < 2 || nextH < 2) return;
+      if (nextW === ctx.width && nextH === ctx.height) return;
+      ctx.width = nextW;
+      ctx.height = nextH;
+      camera.aspect = nextW / nextH;
+      camera.updateProjectionMatrix();
+      renderer.setSize(nextW, nextH, false);
+      controller.onResize?.(nextW, nextH, ctx);
+    };
+    nativeSyncSizeRef.current = syncNativeSize;
+
     nativeCleanupRef.current = () => {
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
+      nativeSyncSizeRef.current = null;
       controller.dispose?.();
       renderer.dispose();
       ctxRef.current = null;
@@ -351,14 +476,28 @@ export const Scene3DViewport: React.FC<Props> = ({
     };
 
     try {
+      record3DDiagnostic(sceneId, { stage: 'scene_init_start' });
       await controller.init(ctx);
-    } catch {
-      if (!disposed) setFailed(true);
+      if (disposed) return;
+      record3DDiagnostic(sceneId, { stage: 'scene_ready' });
+    } catch (err) {
+      const msg = formatError(err);
+      record3DDiagnostic(sceneId, {
+        stage: 'failed',
+        errorStage: 'native_scene_init',
+        errorMessage: msg,
+      });
+      if (!disposed) {
+        setFailureDetail(`init: ${msg}`);
+        setFailed(true);
+      }
       return;
     }
 
     let lastTime = Date.now();
     let elapsed = 0;
+    let recordedFirstFrame = false;
+    let consecutiveErrors = 0;
 
     const renderLoop = () => {
       if (disposed) return;
@@ -369,21 +508,68 @@ export const Scene3DViewport: React.FC<Props> = ({
         return;
       }
 
+      // Sync with actual native backing store if CAEAGLLayer resized after mount
+      const curW = gl.drawingBufferWidth || 0;
+      const curH = gl.drawingBufferHeight || 0;
+      if (curW > 1 && curH > 1 && (curW !== ctx.width || curH !== ctx.height)) {
+        syncNativeSize(curW, curH);
+      }
+
       const now = Date.now();
       const dt = Math.min(Math.max((now - lastTime) / 1000, 0.001), 0.05);
       lastTime = now;
       elapsed += dt;
 
-      controller.update(dt, elapsed, ctx);
-      renderer.render(scene, camera);
-      gl.endFrameEXP();
+      try {
+        controller.update(dt, elapsed, ctx);
+        renderer.render(scene, camera);
+        gl.endFrameEXP();
+        consecutiveErrors = 0;
+
+        if (!recordedFirstFrame) {
+          recordedFirstFrame = true;
+          record3DDiagnostic(sceneId, {
+            stage: 'rendering',
+            firstFrameMs: Date.now() - startWallMs,
+            drawingBufferWidth: ctx.width,
+            drawingBufferHeight: ctx.height,
+          });
+        }
+      } catch (err) {
+        consecutiveErrors += 1;
+        const msg = formatError(err);
+        if (consecutiveErrors === 1 || consecutiveErrors >= 3) {
+          record3DDiagnostic(sceneId, {
+            stage: 'failed',
+            errorStage: 'native_render_frame',
+            errorMessage: msg,
+          });
+        }
+        if (consecutiveErrors >= 3 && !disposed) {
+          disposed = true;
+          cancelAnimationFrame(rafId);
+          setFailureDetail(`render: ${msg}`);
+          setFailed(true);
+        }
+      }
     };
 
     rafId = requestAnimationFrame(renderLoop);
   };
 
   if (failed) {
-    return <View style={[styles.fill, style]} pointerEvents={pointerEvents}>{fallback}</View>;
+    return (
+      <View style={[styles.fill, style]} pointerEvents={pointerEvents}>
+        {fallback}
+        {failureDetail ? (
+          <View style={styles.diagPill} pointerEvents="none">
+            <Text style={styles.diagText} numberOfLines={2}>
+              3D fallback ({sceneId}): {failureDetail}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    );
   }
 
   if (Platform.OS === 'web') {
@@ -403,7 +589,7 @@ export const Scene3DViewport: React.FC<Props> = ({
   }
 
   return (
-    <View style={[styles.fill, style]} pointerEvents={pointerEvents}>
+    <View style={[styles.fill, style]} pointerEvents={pointerEvents} onLayout={handleNativeLayout}>
       <GLView
         style={StyleSheet.absoluteFill}
         msaaSamples={quality === 'high' ? 4 : 2}
@@ -417,5 +603,23 @@ const styles = StyleSheet.create({
   fill: {
     flex: 1,
     overflow: 'hidden',
+  },
+  diagPill: {
+    position: 'absolute',
+    left: 10,
+    right: 10,
+    bottom: 92,
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.6)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    zIndex: 99,
+  },
+  diagText: {
+    color: '#FDE68A',
+    fontSize: 10,
+    fontWeight: '700',
   },
 });

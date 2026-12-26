@@ -100,7 +100,7 @@ export function createTicketCounterController(
 
       keyLight = new THREE.DirectionalLight(isDark ? 0xfcd34d : 0xfff8eb, isDark ? 1.65 : 2.15);
       keyLight.position.set(2.4, 3.8, 3.2);
-      if (quality !== 'low') {
+      if (quality !== 'low' && renderer.shadowMap.enabled) {
         keyLight.castShadow = true;
         keyLight.shadow.mapSize.set(1024, 1024);
         keyLight.shadow.camera.near = 0.5;
@@ -136,13 +136,13 @@ export function createTicketCounterController(
         roughness: 0.22,
         metalness: 0.92,
       });
-      const glassMat = new THREE.MeshPhysicalMaterial({
+      const glassMat = new THREE.MeshStandardMaterial({
         color: 0xdbeafe,
         roughness: 0.06,
-        metalness: 0.05,
+        metalness: 0.18,
         transparent: true,
-        opacity: 0.24,
-        reflectivity: 0.9,
+        opacity: 0.26,
+        envMapIntensity: 1.5,
       });
       wallMat = new THREE.MeshStandardMaterial({
         color: isDark ? 0x16223d : 0xdcccb3,

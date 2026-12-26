@@ -105,12 +105,13 @@ export function createTrainCarriageController(
       const headrestMat = new THREE.MeshStandardMaterial({ color: 0xf4ecd8, roughness: 0.78 });
       const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdbe2ec, roughness: 0.18, metalness: 0.92 });
       const brassMat = new THREE.MeshStandardMaterial({ color: 0xd9a034, roughness: 0.24, metalness: 0.9 });
-      const glassMat = new THREE.MeshPhysicalMaterial({
+      const glassMat = new THREE.MeshStandardMaterial({
         color: 0xcbe8fa,
         roughness: 0.05,
-        metalness: 0.1,
+        metalness: 0.18,
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.2,
+        envMapIntensity: 1.5,
       });
       coveLightMat = new THREE.MeshStandardMaterial({
         color: 0xfffbeb,
