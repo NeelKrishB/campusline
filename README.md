@@ -22,7 +22,7 @@ No Firebase, Supabase, or third-party BaaS is used anywhere.
 
 - **Mobile & Web App (`mobile/`)**: **Expo SDK 58 (React Native 0.88.2 + React 19.3 + TypeScript)** — single codebase for **iPhone (Xcode 27 / iOS 27 UIScene lifecycle)**, **Android (APK / Android Studio / Gradle 9.4)**, and **Web**.
   - Full iOS 27 UIKit Scene Lifecycle adoption (`AppDelegate.swift` conforming to `ExpoAppDelegate, ExpoReactNativeFactoryProvider`, `SceneDelegate.swift` subclassing `ExpoAppSceneDelegate`, and `UIApplicationSceneManifest` in `Info.plist`).
-  - Custom travel-themed 2D + 2.5D illustrated art in `react-native-svg` + `Animated` + `PanResponder` + `expo-haptics` (Day & Night modes following phone setting + manual switch).
+  - **Cinematic Real-Time 3D Engine (`expo-gl` + `three` + `GLTFLoader`)**: Full 3D London Eye + Thames + Westminster/Big Ben world, 3D Parachutist booking confirmation, 3D Grand Station Ticket Counter & rigged attendant, 3D Railway Platform & Express Train, and 3D Train Carriage Interior with 3D paper-aeroplane chat — powered by 5 original **Blender 4.0.2** `.blend` + `.glb` rigged assets (`mobile/assets/3d/`).
   - Genuine offline scannable QR codes (`qrcode` + SVG) & offline-cached Apple Wallet tickets (`AsyncStorage` + `expo-secure-store`).
 - **Backend API (`backend/`)**: **FastAPI (Python 3.12)** + **PostgreSQL 16** + **SQLAlchemy 2.0** + **Alembic** migrations + **WebSockets**.
 - **Background Job Worker (`backend/app/workers/runner.py`)**: Releases expired 10-minute seat holds, cascades timed-out waitlist offers to the next student, enforces incomplete team deadlines, sends 24h/1h/deadline reminders, and disables graduated student accounts.

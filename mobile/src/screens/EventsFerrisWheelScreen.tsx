@@ -277,16 +277,16 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
       {/* Top Navigation & Search / Filter / Accessible List Controls */}
       <View style={styles.topBar}>
         <View style={styles.topTitleRow}>
-          <View>
-            <Text style={styles.kicker}>
-              {user?.college_name || 'CAMPUSLINE'} · {theme.isDark ? 'NIGHT SKY 3D' : 'DAYLIGHT 3D'}
+          <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
+            <Text style={styles.kicker} numberOfLines={1}>
+              {user?.college_name || 'CAMPUSLINE'} · {theme.isDark ? 'NIGHT 3D' : 'DAY 3D'}
             </Text>
-            <Text style={styles.screenTitle}>
+            <Text style={styles.screenTitle} numberOfLines={1}>
               {clubFilter ? clubFilter.name : 'Events Wheel'}
             </Text>
           </View>
 
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexShrink: 0 }}>
             <TouchableOpacity
               onPress={onOpenFests}
               style={[styles.pillAction, { backgroundColor: 'rgba(124, 58, 237, 0.90)' }]}
@@ -854,10 +854,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-end',
-    marginRight: 44,
-    marginBottom: 40,
-    maxWidth: 360,
-    width: '84%',
+    marginRight: 50,
+    marginBottom: 42,
+    maxWidth: 320,
+    width: '78%',
   },
   tetherWrap: {
     flexDirection: 'row',

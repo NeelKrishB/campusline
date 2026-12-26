@@ -555,6 +555,15 @@ def build_london_eye_capsule():
         create_cylinder(f"SilTorso_{idx}", Vector((px, py, pz - 0.18)), Vector((px, py, pz - 0.18 + h_body)), 0.085, 0.075, segs=10, mat=sil_mat)
         create_uv_sphere(f"SilHead_{idx}", Vector((px, py, pz - 0.12 + h_body)), (0.068, 0.068, 0.078), mat=sil_mat, segs=10, rings=8)
 
+    # Merge static multi-material sub-meshes into 1 optimized mesh to slash GPU draw calls!
+    bpy.ops.object.select_all(action="DESELECT")
+    mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    for o in mesh_objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = mesh_objs[0]
+    bpy.ops.object.join()
+    bpy.context.active_object.name = "LondonEyeCapsule_Optimized"
+
     export_blend_and_glb(
         os.path.join(SRC_DIR, "london_eye_capsule.blend"),
         os.path.join(MODEL_DIR, "london_eye_capsule.glb"),
@@ -643,6 +652,15 @@ def build_train_locomotive():
 
     # Rear flexible vestibule gangway
     create_box("Gangway", Vector((0, -5.52, 1.98)), (2.06, 0.56, 2.18), bevel=0.06, mat=steel_mat)
+
+    # Merge static multi-material sub-meshes into 1 optimized mesh for low draw-call 60fps rendering!
+    bpy.ops.object.select_all(action="DESELECT")
+    mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    for o in mesh_objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = mesh_objs[0]
+    bpy.ops.object.join()
+    bpy.context.active_object.name = "ExpressTrain_Optimized"
 
     export_blend_and_glb(
         os.path.join(SRC_DIR, "train_locomotive.blend"),

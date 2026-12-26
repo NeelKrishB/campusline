@@ -118,12 +118,24 @@ export const Scene3DViewport: React.FC<Props> = ({
       return;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 2 : 1.5);
+    // Detect software WebGL rasterizers (e.g. SwiftShader / llvmpipe) to preserve responsive input & UI
+    let isSoftwareGl = false;
+    try {
+      const glCtx = renderer.getContext();
+      const dbg = glCtx.getExtension('WEBGL_debug_renderer_info');
+      const gpuName = dbg ? String(glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      isSoftwareGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(gpuName);
+    } catch {}
+
+    const effectiveQuality: SceneQualityTier = isSoftwareGl ? 'low' : quality;
+    const dpr = isSoftwareGl
+      ? 0.75
+      : Math.min(window.devicePixelRatio || 1, effectiveQuality === 'high' ? 1.75 : 1.35);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = quality !== 'low';
+    renderer.shadowMap.enabled = effectiveQuality !== 'low';
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const initW = Math.max(host.clientWidth || 360, 1);
@@ -139,7 +151,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       renderer,
       width: initW,
       height: initH,
-      quality,
+      quality: effectiveQuality,
       isDark: isDarkRef.current,
     };
     ctxRef.current = ctx;
@@ -182,6 +194,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     let elapsed = 0;
     let framesInWindow = 0;
     let windowStart = lastTime;
+    const minFrameGapMs = isSoftwareGl ? 38 : 0; // keep software-WebGL UI input snappy (~26fps cap), hardware GPUs uncapped 60fps+
 
     const loop = (now: number) => {
       if (disposed) return;
@@ -192,7 +205,12 @@ export const Scene3DViewport: React.FC<Props> = ({
         return;
       }
 
-      const rawDt = (now - lastTime) / 1000;
+      const elapsedMs = now - lastTime;
+      if (minFrameGapMs > 0 && elapsedMs < minFrameGapMs) {
+        return;
+      }
+
+      const rawDt = elapsedMs / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       elapsed += dt;
@@ -203,17 +221,18 @@ export const Scene3DViewport: React.FC<Props> = ({
       framesInWindow += 1;
       const spanMs = now - windowStart;
       if (spanMs >= 1000) {
-        const fps = Math.round((framesInWindow * 1000) / spanMs);
-        recordPerfMetrics({
+        const metrics: ScenePerfMetrics = {
           sceneId,
-          fps,
+          fps: Math.round((framesInWindow * 1000) / spanMs),
           frameTimeMs: Number((spanMs / Math.max(framesInWindow, 1)).toFixed(2)),
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
-          quality,
-          platform: 'web',
+          quality: effectiveQuality,
+          platform: isSoftwareGl ? 'web-software' : 'web-gpu',
           isDark: ctx.isDark,
-        });
+        };
+        recordPerfMetrics(metrics);
+        host.setAttribute('data-campusline-3d-metrics', JSON.stringify(metrics));
         framesInWindow = 0;
         windowStart = now;
       }

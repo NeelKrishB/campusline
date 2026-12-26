@@ -253,12 +253,12 @@ export function createTrainCarriageController(
       seatMixers.length = 0;
       const passengerAsset = await loadGlbAsset('passenger');
       const seatPlacements = [
-        { x: -1.04, z: -2.42, ry: 0.12 },
-        { x: 1.04, z: -5.12, ry: -0.15 },
+        { x: -1.04, z: -2.24, ry: 0.12 },
+        { x: 1.04, z: -4.94, ry: -0.15 },
       ];
       for (const sp of seatPlacements) {
         const inst = cloneGlbInstance(passengerAsset);
-        inst.root.position.set(sp.x, 0.42, sp.z);
+        inst.root.position.set(sp.x, 0.04, sp.z);
         inst.root.rotation.y = sp.ry;
         inst.root.scale.setScalar(0.95);
         rootGroup.add(inst.root);

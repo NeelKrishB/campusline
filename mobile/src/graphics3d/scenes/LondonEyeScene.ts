@@ -374,11 +374,13 @@ export function createLondonEyeController(
       highlightRing.rotation.y = Math.PI / 2;
       eyeGroup.add(highlightRing);
 
-      // Load our Blender-authored `london_eye_capsule.glb` and mount 24 gravity-leveled pods!
+      // Load our Blender-authored `london_eye_capsule.glb` with LOD count (24 high / 16 medium / 12 low)
       const capsuleAsset = await loadGlbAsset('london_eye_capsule');
+      const lodCapsuleCount = quality === 'high' ? CAPSULE_COUNT : quality === 'medium' ? 16 : 12;
+      const lodRadPerPod = (Math.PI * 2) / lodCapsuleCount;
       capsuleHolders.length = 0;
-      for (let i = 0; i < CAPSULE_COUNT; i++) {
-        const ang = i * RAD_PER_POD;
+      for (let i = 0; i < lodCapsuleCount; i++) {
+        const ang = i * lodRadPerPod;
         const holder = new THREE.Group();
         holder.position.set(
           Math.cos(ang) * (WHEEL_RADIUS + 0.92),
@@ -627,7 +629,9 @@ export function createLondonEyeController(
       const state = sharedRef.current;
 
       // 1. Rotate Ferris Wheel smoothly from finger swipe / spring wheelPos (ZERO React re-renders!)
-      const targetAngle = -state.wheelPos * RAD_PER_POD;
+      const activeCount = Math.max(capsuleHolders.length, 1);
+      const radStep = (Math.PI * 2) / activeCount;
+      const targetAngle = -state.wheelPos * radStep;
       smoothWheelAngle += (targetAngle - smoothWheelAngle) * Math.min(1, dt * 14);
       if (wheelRotor) {
         wheelRotor.rotation.z = smoothWheelAngle;
@@ -635,7 +639,7 @@ export function createLondonEyeController(
 
       // 2. Gravity-level every 3D glass capsule & highlight the active focal capsule at 3-o'clock!
       const activeMod =
-        ((Math.round(state.wheelPos) % CAPSULE_COUNT) + CAPSULE_COUNT) % CAPSULE_COUNT;
+        ((Math.round(state.wheelPos) % activeCount) + activeCount) % activeCount;
       for (let i = 0; i < capsuleHolders.length; i++) {
         const h = capsuleHolders[i];
         h.rotation.z = -smoothWheelAngle;
@@ -688,11 +692,11 @@ export function createLondonEyeController(
       const swipeParallax = Math.sin(state.wheelPos * 0.45) * 0.65;
 
       // Side / 3-quarter hero view (capsules prominent on left/center-left, Thames + Big Ben right/bg)
-      const heroX = (isPortrait ? 13.5 : 15.2) + swayX - state.zoomProgress * 3.4;
-      const heroY = 12.8 + swayY + swipeParallax * 0.35;
-      const heroZ = (isPortrait ? 20.5 : 17.8) - state.zoomProgress * 4.5;
+      const heroX = (isPortrait ? 16.5 : 15.8) + swayX - state.zoomProgress * 3.4;
+      const heroY = 12.9 + swayY + swipeParallax * 0.35;
+      const heroZ = (isPortrait ? 24.5 : 18.8) - state.zoomProgress * 4.5;
 
-      const heroLookX = (isPortrait ? 2.4 : 0.8) + state.zoomProgress * 2.2;
+      const heroLookX = (isPortrait ? 0.6 : 0.4) + state.zoomProgress * 2.2;
       const heroLookY = 12.2 + swipeParallax * 0.2;
       const heroLookZ = -2.8;
 
