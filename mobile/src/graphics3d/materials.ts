@@ -471,3 +471,334 @@ export function disposeObject3D(root: THREE.Object3D): void {
     }
   });
 }
+
+// ===========================================================================
+// 6. HIGH/ULTRA ANISOTROPY & RICH LONDON / RAILWAY / FUJI PBR TEXTURE SUITE
+// ===========================================================================
+
+let currentGlobalAnisotropy = 4;
+
+/** Applies HIGH (4) vs ULTRA (8) anisotropic filtering across all cached PBR DataTextures */
+export function setGlobalTextureAnisotropy(anisotropy: number): void {
+  currentGlobalAnisotropy = Math.max(1, Math.min(16, Math.round(anisotropy)));
+  for (const tex of textureCache.values()) {
+    if (tex.generateMipmaps) {
+      tex.anisotropy = currentGlobalAnisotropy;
+      tex.needsUpdate = true;
+    }
+  }
+}
+
+/** Victorian Red-Brick London Terrace Facade (offset brick shades, white window frames, sills, night warm glow) */
+export function getVictorianBrickTexture(isDark: boolean, repeatX = 2, repeatY = 3): THREE.DataTexture {
+  return makeCachedDataTexture(
+    `victorian_brick_${isDark ? 'night' : 'day'}`,
+    128,
+    (x, y, u, v) => {
+      const row = Math.floor(y / 8);
+      const bx = (x + (row % 2) * 8) % 16;
+      const by = y % 8;
+      const mortar = bx === 0 || by === 0;
+
+      // Windows on 2x3 architectural bays with white Victorian mullions & stone sills
+      const wx = (x % 64) / 64;
+      const wy = (y % 42) / 42;
+      const inFrame = wx > 0.18 && wx < 0.82 && wy > 0.16 && wy < 0.84;
+      const inGlass = wx > 0.23 && wx < 0.77 && wy > 0.22 && wy < 0.78;
+      const isMullion = Math.abs(wx - 0.5) < 0.025 || Math.abs(wy - 0.5) < 0.03;
+      const isSill = wx > 0.14 && wx < 0.86 && wy >= 0.10 && wy <= 0.16;
+
+      if (isSill) {
+        return isDark ? [92, 86, 78, 255] : [224, 216, 202, 255];
+      }
+      if (inGlass && !isMullion) {
+        const winSeed = hash2(Math.floor(x / 64) + 3, Math.floor(y / 42) + 7);
+        if (isDark) {
+          if (winSeed > 0.34) {
+            const warm = 0.78 + winSeed * 0.22;
+            return [Math.round(255 * warm), Math.round(194 * warm), Math.round(92 * warm), 255];
+          }
+          return [18, 28, 52, 255];
+        }
+        return [58, 86, 114, 255];
+      }
+      if (inFrame) {
+        return isDark ? [115, 112, 108, 255] : [242, 238, 228, 255];
+      }
+      if (mortar) {
+        return isDark ? [48, 42, 42, 255] : [182, 170, 154, 255];
+      }
+      const shade = hash2(Math.floor((x + (row % 2) * 8) / 16), row);
+      const grime = fbm(u * 6, v * 6, 2) * 18;
+      if (isDark) {
+        return [
+          Math.max(24, Math.round(88 + shade * 30 - grime)),
+          Math.max(16, Math.round(40 + shade * 16 - grime * 0.7)),
+          Math.max(16, Math.round(36 + shade * 12 - grime * 0.6)),
+          255,
+        ];
+      }
+      return [
+        Math.round(142 + shade * 38 - grime),
+        Math.round(62 + shade * 20 - grime * 0.7),
+        Math.round(48 + shade * 14 - grime * 0.6),
+        255,
+      ];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** Offset Victorian Brick Mortar & Recessed Window Normal Map */
+export function getBrickNormalTexture(repeatX = 2, repeatY = 3): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'victorian_brick_normal',
+    128,
+    (_x, _y, u, v) =>
+      heightToNormal(u, v, 128, 2.2, (a, b) => {
+        const row = Math.floor(b * 16);
+        const bx = ((a * 8) + (row % 2) * 0.5) % 1;
+        const by = (b * 16) % 1;
+        const mortar = bx < 0.08 || by < 0.12 ? -0.45 : 0.2;
+        const wx = (a * 2) % 1;
+        const wy = (b * 3) % 1;
+        const recessed = wx > 0.22 && wx < 0.78 && wy > 0.22 && wy < 0.78 ? -0.65 : 0.0;
+        return mortar + recessed + fbm(a * 14, b * 14, 2) * 0.14;
+      }),
+    { repeatX, repeatY, isColor: false }
+  );
+}
+
+/** Portland / Bath Limestone Civic Building Facade (carved courses, cornices, dark arched windows) */
+export function getLimestoneFacadeTexture(isDark: boolean, repeatX = 2, repeatY = 3): THREE.DataTexture {
+  return makeCachedDataTexture(
+    `limestone_civic_${isDark ? 'night' : 'day'}`,
+    128,
+    (x, y, u, v) => {
+      const course = y % 16 === 0 || (x + Math.floor(y / 16) * 16) % 32 === 0;
+      const wx = (x % 32) / 32;
+      const wy = (y % 42) / 42;
+      const isWin = wx > 0.26 && wx < 0.74 && wy > 0.18 && wy < 0.80;
+      const isCornice = y % 42 < 3;
+      const grime = fbm(u * 7, v * 9, 3) * 24;
+
+      if (isWin) {
+        const lit = isDark && hash2(Math.floor(x / 32) + 9, Math.floor(y / 42) + 2) > 0.42;
+        if (lit) return [248, 196, 98, 255];
+        return isDark ? [20, 28, 46, 255] : [48, 66, 86, 255];
+      }
+      if (isCornice) {
+        return isDark ? [118, 108, 92, 255] : [234, 224, 202, 255];
+      }
+      const base = course ? -14 : 0;
+      if (isDark) {
+        return [
+          Math.max(40, Math.round(108 + base - grime * 0.6)),
+          Math.max(36, Math.round(98 + base - grime * 0.6)),
+          Math.max(32, Math.round(84 + base - grime * 0.5)),
+          255,
+        ];
+      }
+      return [
+        Math.round(218 + base - grime),
+        Math.round(205 + base - grime),
+        Math.round(180 + base - grime * 0.9),
+        255,
+      ];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** Modern London Blue-Green Glass Skyscraper Curtain Wall with Mullions & Warm Night Office Floors */
+export function getGlassTowerTexture(isDark: boolean, repeatX = 2, repeatY = 4): THREE.DataTexture {
+  return makeCachedDataTexture(
+    `glass_tower_${isDark ? 'night' : 'day'}`,
+    128,
+    (x, y, u, v) => {
+      const mx = x % 16;
+      const my = y % 16;
+      const isMullion = mx < 2 || my < 2;
+      if (isMullion) {
+        return isDark ? [26, 36, 54, 255] : [62, 82, 98, 255];
+      }
+      const floorBand = Math.floor(y / 16);
+      const colBand = Math.floor(x / 16);
+      const seed = hash2(colBand + 17, floorBand + 3);
+      const skyGrad = fbm(u * 4, v * 4, 2) * 28;
+      if (isDark) {
+        if (seed > 0.52) {
+          const w = 0.72 + (seed - 0.52) * 0.58;
+          return [Math.round(245 * w), Math.round(192 * w), Math.round(108 * w), 255];
+        }
+        return [Math.round(18 + skyGrad * 0.3), Math.round(42 + skyGrad * 0.5), Math.round(68 + skyGrad * 0.6), 255];
+      }
+      return [
+        Math.round(58 + skyGrad * 0.9),
+        Math.round(126 + skyGrad * 1.1),
+        Math.round(146 + skyGrad * 1.2),
+        255,
+      ];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** Weathered Thames Industrial Warehouse Brick + Steel Loading Bays */
+export function getWarehouseFacadeTexture(isDark: boolean, repeatX = 2, repeatY = 2): THREE.DataTexture {
+  return makeCachedDataTexture(
+    `warehouse_facade_${isDark ? 'night' : 'day'}`,
+    128,
+    (x, y, u, v) => {
+      const wx = (x % 42) / 42;
+      const wy = (y % 42) / 42;
+      const inPane = wx > 0.16 && wx < 0.84 && wy > 0.20 && wy < 0.80;
+      const gridBar = Math.abs(wx - 0.5) < 0.03 || Math.abs(wy - 0.5) < 0.03;
+      const grime = fbm(u * 8, v * 8, 3) * 32;
+      if (inPane && !gridBar) {
+        const lit = isDark && hash2(Math.floor(x / 42), Math.floor(y / 42)) > 0.5;
+        return lit ? [242, 178, 86, 255] : isDark ? [16, 22, 34, 255] : [44, 54, 66, 255];
+      }
+      if (inPane && gridBar) return [38, 42, 48, 255];
+      if (isDark) {
+        return [
+          Math.max(22, Math.round(68 - grime * 0.5)),
+          Math.max(18, Math.round(50 - grime * 0.45)),
+          Math.max(18, Math.round(44 - grime * 0.4)),
+          255,
+        ];
+      }
+      return [
+        Math.max(52, Math.round(118 - grime)),
+        Math.max(40, Math.round(86 - grime * 0.85)),
+        Math.max(36, Math.round(74 - grime * 0.8)),
+        255,
+      ];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** London Asphalt Road Texture with Aggregate Grit, Dashed Centerline, and Double Yellow Kerb Lines */
+export function getAsphaltRoadTexture(isDark: boolean, repeatX = 12, repeatY = 1): THREE.DataTexture {
+  return makeCachedDataTexture(
+    `asphalt_road_${isDark ? 'night' : 'day'}`,
+    128,
+    (x, y, u, v) => {
+      const grit = (hash2(x, y) - 0.5) * 20 + fbm(u * 12, v * 12, 2) * 14;
+      // Dashed white center lane divider along u at v ~ 0.5
+      const centerLine = Math.abs(v - 0.5) < 0.025 && (x % 32) < 18;
+      // Subtle double yellow London kerb lines near edges
+      const kerbYellow = (Math.abs(v - 0.08) < 0.016 || Math.abs(v - 0.92) < 0.016);
+      if (centerLine) {
+        return isDark ? [176, 182, 192, 255] : [236, 238, 240, 255];
+      }
+      if (kerbYellow) {
+        return isDark ? [168, 134, 48, 255] : [224, 182, 56, 255];
+      }
+      const base = isDark ? 26 : 56;
+      const c = Math.max(14, Math.min(110, Math.round(base + grit)));
+      return [c, c + 2, c + 6, 255];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** Promenade Stone Roughness Map with Damp Puddle Patches (smooth mirror puddles 0.14 amidst matte 0.84 granite) */
+export function getPromenadePuddleRoughnessTexture(repeatX = 14, repeatY = 4): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'promenade_puddle_rough',
+    128,
+    (x, y, u, v) => {
+      const isGrout = x % 32 < 2 || y % 32 < 2;
+      const puddleNoise = fbm(u * 4.5, v * 4.5, 3);
+      const isPuddle = !isGrout && puddleNoise > 0.68;
+      const r = isGrout ? 0.96 : isPuddle ? 0.14 : 0.64 + fbm(u * 9, v * 9, 2) * 0.24;
+      const c = Math.round(r * 255);
+      return [c, c, c, 255];
+    },
+    { repeatX, repeatY, isColor: false }
+  );
+}
+
+/** Heritage Diamond-Patterned Luxury Railway Carriage Carpet */
+export function getHeritageCarpetTexture(repeatX = 2, repeatY = 10): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'heritage_carpet',
+    128,
+    (x, y, u, v) => {
+      const border = u < 0.10 || u > 0.90;
+      const goldStripe = (u > 0.10 && u < 0.15) || (u > 0.85 && u < 0.90);
+      const weave = (hash2(x, y) - 0.5) * 14;
+      if (goldStripe) {
+        return [Math.round(196 + weave), Math.round(152 + weave), Math.round(62 + weave), 255];
+      }
+      if (border) {
+        return [Math.round(58 + weave), Math.round(18 + weave), Math.round(22 + weave), 255];
+      }
+      const dx = Math.abs(((x % 32) / 32) - 0.5);
+      const dy = Math.abs(((y % 32) / 32) - 0.5);
+      const diamond = Math.abs(dx + dy - 0.42) < 0.06;
+      if (diamond) {
+        return [Math.round(176 + weave), Math.round(134 + weave), Math.round(56 + weave), 255];
+      }
+      return [Math.round(108 + weave), Math.round(26 + weave), Math.round(32 + weave), 255];
+    },
+    { repeatX, repeatY, isColor: true }
+  );
+}
+
+/** Buttoned Plush Velvet Normal Map for Luxury Carriage Seats */
+export function getVelvetNormalTexture(repeatX = 3, repeatY = 3): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'velvet_tufted_normal',
+    128,
+    (_x, _y, u, v) =>
+      heightToNormal(u, v, 128, 2.0, (a, b) => {
+        const fx = ((a * 4) % 1) - 0.5;
+        const fy = ((b * 4) % 1) - 0.5;
+        const d = Math.hypot(fx, fy);
+        // Tufted dimple at button center + soft pillow cushion dome
+        const tuft = Math.min(1, d * 2.4) * 0.45 - Math.exp(-d * d * 40) * 0.65;
+        return tuft + fbm(a * 24, b * 24, 2) * 0.08;
+      }),
+    { repeatX, repeatY, isColor: false }
+  );
+}
+
+/** Soft Billowing Steam Puff Texture for Vintage British Express Locomotive Chimney & Pistons */
+export function getSteamPuffTexture(): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'steam_puff',
+    64,
+    (_x, _y, u, v) => {
+      const dx = (u - 0.5) * 2;
+      const dy = (v - 0.5) * 2;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= 1) return [240, 244, 248, 0];
+      const wisp = fbm(u * 4.2 + 1.1, v * 4.2 + 2.7, 3);
+      const alpha = Math.pow(Math.max(0, 1 - dist), 1.7) * (0.52 + wisp * 0.48);
+      return [238, 242, 246, Math.round(Math.min(1, alpha) * 210)];
+    },
+    { clamp: true, isColor: true, generateMipmaps: false }
+  );
+}
+
+/** Soft Delicate Pink Sakura Blossom Petal Texture for Mount Fuji Train Journey */
+export function getSakuraPetalTexture(): THREE.DataTexture {
+  return makeCachedDataTexture(
+    'sakura_petal',
+    32,
+    (_x, _y, u, v) => {
+      const dx = (u - 0.5) * 2;
+      const dy = (v - 0.5) * 2;
+      const notch = dy > 0.45 && Math.abs(dx) < 0.25 ? 1 : 0;
+      const inside = (dx * dx) / 0.58 + (dy * dy) / 0.86 < 1.0 && !notch;
+      if (!inside) return [255, 200, 218, 0];
+      const blush = Math.max(0, 1 - (dy + 0.6) * 0.65);
+      return [255, Math.round(192 + blush * 42), Math.round(212 + blush * 30), 235];
+    },
+    { clamp: true, isColor: true, generateMipmaps: false }
+  );
+}
+

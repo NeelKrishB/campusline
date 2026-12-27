@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { ensureNative3DPolyfills } from './glCompat';
+import type { LightingMood } from './types';
 
 export type ModelAssetKey =
   | 'attendant'
@@ -20,6 +21,14 @@ const MODEL_MODULES: Record<ModelAssetKey, number> = {
   passenger: require('../../assets/3d/models/passenger.glb'),
   london_eye_capsule: require('../../assets/3d/models/london_eye_capsule.glb'),
   train_locomotive: require('../../assets/3d/models/train_locomotive.glb'),
+};
+
+// Static require registry for offline GGX-prefiltered CubeUV PMREM RGBA8 atlases (336x256, maxMip=6)
+const PMREM_MODULES: Record<LightingMood, number> = {
+  morning: require('../../assets/3d/hdri/morning_pmrem.cub'),
+  afternoon: require('../../assets/3d/hdri/afternoon_pmrem.cub'),
+  dusk: require('../../assets/3d/hdri/dusk_pmrem.cub'),
+  night: require('../../assets/3d/hdri/night_pmrem.cub'),
 };
 
 export interface LoadedGlbAsset {
@@ -351,3 +360,101 @@ export function preloadCoreModels(keys: ModelAssetKey[]): void {
     loadGlbAsset(k).catch(() => {});
   }
 }
+
+// ===========================================================================
+// OFFLINE PRECOMPUTED HDRI PMREM CUBEUV BINARY LOADER (.cub — ZERO RUNTIME PMREM!)
+// ===========================================================================
+
+const pmremPromiseCache = new Map<LightingMood, Promise<THREE.DataTexture>>();
+const pmremSyncCache = new Map<LightingMood, THREE.DataTexture>();
+
+function parseClpmBuffer(buf: ArrayBuffer, mood: LightingMood): THREE.DataTexture {
+  if (!buf || buf.byteLength < 16) {
+    throw new Error(`PMREM asset '${mood}' is empty or truncated`);
+  }
+  const hdr = new DataView(buf, 0, 16);
+  const magic =
+    String.fromCharCode(hdr.getUint8(0), hdr.getUint8(1), hdr.getUint8(2), hdr.getUint8(3));
+  if (magic !== 'CLPM') {
+    throw new Error(`PMREM asset '${mood}' invalid magic '${magic}'`);
+  }
+  const width = hdr.getUint16(6, true);
+  const height = hdr.getUint16(8, true);
+  const expectedBytes = 16 + width * height * 4;
+  if (buf.byteLength < expectedBytes) {
+    throw new Error(`PMREM asset '${mood}' truncated (${buf.byteLength} < ${expectedBytes})`);
+  }
+  const pixels = new Uint8Array(buf, 16, width * height * 4);
+  const tex = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.mapping = THREE.CubeUVReflectionMapping;
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+async function fetchRawPmremBuffer(mood: LightingMood, moduleRef: number): Promise<ArrayBuffer> {
+  const asset = Asset.fromModule(moduleRef);
+  if (!asset) throw new Error(`Asset.fromModule failed for PMREM '${mood}'`);
+  const assetUri = typeof asset.uri === 'string' ? asset.uri : '';
+  if (Platform.OS === 'web') {
+    return fetchUrlArrayBuffer(assetUri, `pmrem_${mood}`);
+  }
+  let localUri = typeof asset.localUri === 'string' ? asset.localUri : '';
+  if (!localUri) {
+    try {
+      await asset.downloadAsync();
+      localUri = typeof asset.localUri === 'string' && asset.localUri.length > 0 ? asset.localUri : assetUri;
+    } catch {
+      localUri = assetUri;
+    }
+  }
+  if (typeof localUri === 'string' && localUri.startsWith('file://')) {
+    try {
+      return await readLocalFileArrayBuffer(localUri);
+    } catch {
+      return fetchUrlArrayBuffer(localUri, `pmrem_${mood}`);
+    }
+  }
+  return fetchUrlArrayBuffer(localUri || assetUri, `pmrem_${mood}`);
+}
+
+/** Synchronously returns cached precomputed maxMip=6 CubeUV PMREM DataTexture if already loaded */
+export function getCachedPmremSync(mood: LightingMood): THREE.DataTexture | null {
+  return pmremSyncCache.get(mood) ?? null;
+}
+
+/**
+ * Loads and caches an offline-prefiltered 336x256 (maxMip=6, 64x64 mirror faces) RGBA8 CubeUV
+ * environment map. Never runs PMREMGenerator or allocates HalfFloat render targets at runtime!
+ */
+export function loadPrecomputedPmrem(mood: LightingMood): Promise<THREE.DataTexture> {
+  const cached = pmremPromiseCache.get(mood);
+  if (cached) return cached;
+
+  ensureNative3DPolyfills();
+  const promise = (async () => {
+    const buf = await fetchRawPmremBuffer(mood, PMREM_MODULES[mood]);
+    const tex = parseClpmBuffer(buf, mood);
+    pmremSyncCache.set(mood, tex);
+    return tex;
+  })();
+
+  promise.catch(() => {
+    pmremPromiseCache.delete(mood);
+  });
+  pmremPromiseCache.set(mood, promise);
+  return promise;
+}
+
+/** Pre-warms Morning & Night offline PMREM atlases on app start (Afternoon/Dusk lazy-cached on demand) */
+export function preloadCorePmrems(): void {
+  loadPrecomputedPmrem('morning').catch(() => {});
+  loadPrecomputedPmrem('night').catch(() => {});
+}
+

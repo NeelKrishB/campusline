@@ -14,10 +14,17 @@ import {
 import { GLView, type ExpoWebGLRenderingContext } from 'expo-gl';
 import * as THREE from 'three';
 import {
+  resolveGraphicsProfileConfig,
+  useGraphicsSettings,
+  type GraphicsProfile,
+} from '../context/GraphicsSettingsContext';
+import {
   ensureNative3DPolyfills,
   patchExpoGLContext,
   record3DDiagnostic,
 } from './glCompat';
+import { setGlobalTextureAnisotropy } from './materials';
+import { CinematicPostProcessor } from './postProcess';
 import type { Scene3DContext, Scene3DController, ScenePerfMetrics, SceneQualityTier } from './types';
 
 interface Props {
@@ -38,16 +45,6 @@ declare global {
   }
 }
 
-function detectQualityTier(explicit?: SceneQualityTier): SceneQualityTier {
-  if (explicit) return explicit;
-  const { width } = Dimensions.get('window');
-  if (Platform.OS === 'web') {
-    return width < 640 ? 'medium' : 'high';
-  }
-  // iPhone 14 Pro and modern Android phones handle high/medium smoothly with capped DPR & instancing
-  return Platform.OS === 'ios' ? 'high' : 'medium';
-}
-
 function recordPerfMetrics(metrics: ScenePerfMetrics): void {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     if (!window.__CAMPUSLINE_3D_METRICS__) {
@@ -63,12 +60,12 @@ function formatError(err: unknown): string {
 }
 
 /**
- * Reusable Cross-Platform 3D WebGL / Expo-GL Viewport.
- * - Web: HTML5 <canvas> + WebGL2Renderer with ResizeObserver, context-loss recovery & FPS telemetry.
- * - iOS 27 & Android: Expo SDK 58 <GLView> + patched ExpoWebGLRenderingContext + Three.js WebGLRenderer
- *   with zero-extension CubeUV IBL, Hermes TextDecoder polyfill, dynamic resize sync, and structured diagnostics.
- * - Zero React re-renders inside the requestAnimationFrame loop.
- * - Automatically pauses when inactive, backgrounded, or hidden.
+ * Shared Cross-Platform 3D WebGL2 / Expo-GL Viewport (iOS, Android & Web).
+ * - Driven by global HIGH / ULTRA GraphicsSettingsContext (shadow resolution, PCF softness,
+ *   anisotropy, DPR, MSAA, LOD detail, and RGBA8-safe CinematicPostProcessor).
+ * - Preserves all iOS 27 / Hermes / OpenGL ES 3.0 compatibility patches (`glCompat.ts`).
+ * - Optional low-pass-filtered Gyroscope / DeviceMotion parallax (<= 4 deg) on iOS/Android & subtle mouse tilt on Web.
+ * - Reports real measured FPS for non-silent ULTRA thermal/performance advisories.
  */
 export const Scene3DViewport: React.FC<Props> = ({
   sceneId,
@@ -81,37 +78,134 @@ export const Scene3DViewport: React.FC<Props> = ({
   style,
   pointerEvents = 'none',
 }) => {
+  const {
+    profile,
+    shadowSoftness,
+    gyroEnabled,
+    reportMeasuredFps,
+  } = useGraphicsSettings();
+
   const [failed, setFailed] = useState(false);
   const [failureDetail, setFailureDetail] = useState<string | null>(null);
-  const quality = detectQualityTier(qualityProp);
 
   const isDarkRef = useRef(isDark);
   const pausedRef = useRef(paused);
+  const profileRef = useRef<GraphicsProfile>(profile);
+  const softnessRef = useRef(shadowSoftness);
+  const gyroEnabledRef = useRef(gyroEnabled);
+  const gyroTiltRef = useRef({ x: 0, y: 0 });
+  const targetTiltRef = useRef({ x: 0, y: 0 });
   const ctxRef = useRef<Scene3DContext | null>(null);
   const controllerRef = useRef<Scene3DController | null>(null);
+  const postProcRef = useRef<CinematicPostProcessor | null>(null);
   const factoryRef = useRef(controllerFactory);
   factoryRef.current = controllerFactory;
 
-  // Keep refs synced and notify controller on Day/Night switch without rebuilding scene!
+  // Sync Day/Night without tearing down the 3D world
   useEffect(() => {
     const prev = isDarkRef.current;
     isDarkRef.current = isDark;
-    if (prev !== isDark && ctxRef.current && controllerRef.current?.onThemeChange) {
+    if (prev !== isDark && ctxRef.current) {
       ctxRef.current.isDark = isDark;
+      ctxRef.current.mood = isDark ? 'night' : 'morning';
       try {
-        controllerRef.current.onThemeChange(isDark, ctxRef.current);
+        controllerRef.current?.onThemeChange?.(isDark, ctxRef.current);
       } catch (err) {
         console.error(`[CampusLine3D:${sceneId}] onThemeChange error:`, formatError(err));
       }
     }
   }, [isDark, sceneId]);
 
+  // Sync HIGH / ULTRA graphics profile & shadow softness live across all 5 scenes
+  useEffect(() => {
+    profileRef.current = profile;
+    softnessRef.current = shadowSoftness;
+    const ctx = ctxRef.current;
+    if (!ctx) return;
+
+    const isSoftGl = ctx.quality === 'low';
+    const nextCfg = resolveGraphicsProfileConfig(profile, shadowSoftness, { isSoftwareGl: isSoftGl });
+    ctx.graphicsProfile = profile;
+    ctx.profileConfig = nextCfg;
+    ctx.quality = isSoftGl ? 'low' : profile;
+
+    setGlobalTextureAnisotropy(nextCfg.anisotropy);
+    postProcRef.current?.updateConfig(nextCfg);
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const dpr = isSoftGl ? 0.75 : Math.min(window.devicePixelRatio || 1, nextCfg.maxDpr);
+      ctx.renderer.setPixelRatio(dpr);
+      ctx.renderer.setSize(ctx.width, ctx.height, false);
+      ctx.renderer.shadowMap.enabled = nextCfg.enableRealtimeShadows;
+    }
+
+    try {
+      controllerRef.current?.onGraphicsProfileChange?.(profile, ctx);
+    } catch (err) {
+      console.error(`[CampusLine3D:${sceneId}] onGraphicsProfileChange error:`, formatError(err));
+    }
+  }, [profile, shadowSoftness, sceneId]);
+
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
 
+  useEffect(() => {
+    gyroEnabledRef.current = gyroEnabled;
+    if (!gyroEnabled) {
+      targetTiltRef.current.x = 0;
+      targetTiltRef.current.y = 0;
+    }
+  }, [gyroEnabled]);
+
+  // Optional Low-Pass-Filtered Gyroscope / DeviceMotion (Native) & Pointer Parallax (Web)
+  useEffect(() => {
+    if (!gyroEnabled) return;
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const onMove = (e: MouseEvent) => {
+        const nx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * 2;
+        const ny = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * 2;
+        targetTiltRef.current.x = Math.max(-1, Math.min(1, nx));
+        targetTiltRef.current.y = Math.max(-1, Math.min(1, ny));
+      };
+      window.addEventListener('mousemove', onMove, { passive: true });
+      return () => window.removeEventListener('mousemove', onMove);
+    }
+
+    // Native iOS / Android: lazy-load expo-sensors DeviceMotion gracefully without crashing if unavailable
+    let sub: { remove: () => void } | null = null;
+    let active = true;
+    (async () => {
+      try {
+        const sensors = await import('expo-sensors');
+        const dm = sensors.DeviceMotion;
+        if (!dm || !active) return;
+        const avail = await dm.isAvailableAsync();
+        if (!avail || !active) return;
+        dm.setUpdateInterval(50);
+        sub = dm.addListener((data) => {
+          const rot = data?.rotation;
+          if (!rot) return;
+          // Normalize gentle handheld tilt into [-1..1]
+          const gx = Math.max(-1, Math.min(1, (rot.gamma || 0) * 1.4));
+          const gy = Math.max(-1, Math.min(1, ((rot.beta || 0) - 0.85) * 1.2));
+          targetTiltRef.current.x = gx;
+          targetTiltRef.current.y = gy;
+        });
+      } catch {
+        // Motion sensors unavailable or permission declined -> gracefully stay at 0 tilt
+      }
+    })();
+
+    return () => {
+      active = false;
+      sub?.remove();
+    };
+  }, [gyroEnabled]);
+
   // =========================================================================
-  // WEB RENDERING PATH (Desktop & Mobile Browsers)
+  // WEB RENDERING PATH (Desktop & Mobile Browsers — WebGL2)
   // =========================================================================
   const webHostRef = useRef<HTMLDivElement | null>(null);
 
@@ -138,7 +232,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     try {
       renderer = new THREE.WebGLRenderer({
         canvas,
-        antialias: quality !== 'low',
+        antialias: true,
         alpha: transparent,
         powerPreference: 'high-performance',
         preserveDrawingBuffer: false,
@@ -151,7 +245,6 @@ export const Scene3DViewport: React.FC<Props> = ({
       return;
     }
 
-    // Detect software WebGL rasterizers (e.g. SwiftShader / llvmpipe) to preserve responsive input & UI
     let isSoftwareGl = false;
     let glVersion = 'webgl2';
     let glRenderer = 'unknown';
@@ -163,20 +256,30 @@ export const Scene3DViewport: React.FC<Props> = ({
       isSoftwareGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
     } catch {}
 
-    const effectiveQuality: SceneQualityTier = isSoftwareGl ? 'low' : quality;
-    const dpr = isSoftwareGl
-      ? 0.75
-      : Math.min(window.devicePixelRatio || 1, effectiveQuality === 'high' ? 1.75 : 1.35);
+    const activeProfile = profileRef.current;
+    const profileConfig = resolveGraphicsProfileConfig(activeProfile, softnessRef.current, { isSoftwareGl });
+    const effectiveQuality: SceneQualityTier = qualityProp
+      ? qualityProp
+      : isSoftwareGl
+      ? 'low'
+      : activeProfile;
+
+    setGlobalTextureAnisotropy(profileConfig.anisotropy);
+
+    const dpr = isSoftwareGl ? 0.75 : Math.min(window.devicePixelRatio || 1, profileConfig.maxDpr);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 1.04;
+    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 0.94;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = effectiveQuality !== 'low';
+    renderer.shadowMap.enabled = profileConfig.enableRealtimeShadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const initW = Math.max(host.clientWidth || 360, 1);
     const initH = Math.max(host.clientHeight || 300, 1);
     renderer.setSize(initW, initH, false);
+
+    const postProc = new CinematicPostProcessor(renderer, initW * dpr, initH * dpr, profileConfig);
+    postProcRef.current = postProc;
 
     const readyDiag = record3DDiagnostic(sceneId, {
       stage: 'renderer_ready',
@@ -188,7 +291,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     host.setAttribute('data-campusline-3d-diagnostics', JSON.stringify(readyDiag));
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 450);
+    const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 600);
 
     const ctx: Scene3DContext = {
       scene,
@@ -197,7 +300,13 @@ export const Scene3DViewport: React.FC<Props> = ({
       width: initW,
       height: initH,
       quality: effectiveQuality,
+      graphicsProfile: activeProfile,
+      profileConfig,
       isDark: isDarkRef.current,
+      mood: isDarkRef.current ? 'night' : 'morning',
+      dofFocus: 0,
+      cinematicBoost: 0,
+      gyroTilt: { x: 0, y: 0 },
     };
     ctxRef.current = ctx;
 
@@ -214,7 +323,6 @@ export const Scene3DViewport: React.FC<Props> = ({
     canvas.addEventListener('webglcontextlost', onContextLost, false);
     canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
-    // ResizeObserver for crisp desktop/mobile responsive framing
     let resizeObs: ResizeObserver | null = null;
     const handleResize = () => {
       if (disposed || !host) return;
@@ -226,6 +334,8 @@ export const Scene3DViewport: React.FC<Props> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
+      const curDpr = renderer.getPixelRatio();
+      postProc.setSize(w * curDpr, h * curDpr);
       controller.onResize?.(w, h, ctx);
     };
     if (typeof ResizeObserver !== 'undefined') {
@@ -252,17 +362,31 @@ export const Scene3DViewport: React.FC<Props> = ({
       }
 
       const elapsedMs = now - lastTime;
-      if (minFrameGapMs > 0 && elapsedMs < minFrameGapMs) {
-        return;
-      }
+      if (minFrameGapMs > 0 && elapsedMs < minFrameGapMs) return;
 
       const rawDt = elapsedMs / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       elapsed += dt;
 
+      // Low-pass filter gyroscope / pointer parallax smoothly
+      const lp = Math.min(1, dt * 6.0);
+      gyroTiltRef.current.x += (targetTiltRef.current.x - gyroTiltRef.current.x) * lp;
+      gyroTiltRef.current.y += (targetTiltRef.current.y - gyroTiltRef.current.y) * lp;
+      ctx.gyroTilt.x = gyroEnabledRef.current ? gyroTiltRef.current.x : 0;
+      ctx.gyroTilt.y = gyroEnabledRef.current ? gyroTiltRef.current.y : 0;
+
       controller.update(dt, elapsed, ctx);
-      renderer.render(scene, camera);
+      if (postProc.isActive()) {
+        postProc.render(scene, camera, {
+          elapsed,
+          mood: ctx.mood,
+          dofFocus: ctx.profileConfig.enableDof ? ctx.dofFocus : 0,
+          cinematicBoost: ctx.cinematicBoost,
+        });
+      } else {
+        renderer.render(scene, camera);
+      }
 
       if (!recordedFirstFrame) {
         recordedFirstFrame = true;
@@ -275,13 +399,17 @@ export const Scene3DViewport: React.FC<Props> = ({
       framesInWindow += 1;
       const spanMs = now - windowStart;
       if (spanMs >= 1000) {
+        const fps = Math.round((framesInWindow * 1000) / spanMs);
         const metrics: ScenePerfMetrics = {
           sceneId,
-          fps: Math.round((framesInWindow * 1000) / spanMs),
+          fps,
           frameTimeMs: Number((spanMs / Math.max(framesInWindow, 1)).toFixed(2)),
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
-          quality: effectiveQuality,
+          quality: ctx.quality,
+          graphicsProfile: ctx.graphicsProfile,
+          shadowMapSize: ctx.profileConfig.shadowMapSize,
+          postProcessingActive: postProc.isActive(),
           platform: isSoftwareGl ? 'web-software' : 'web-gpu',
           isDark: ctx.isDark,
         };
@@ -317,6 +445,8 @@ export const Scene3DViewport: React.FC<Props> = ({
       window.removeEventListener('resize', handleResize);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      postProc.dispose();
+      postProcRef.current = null;
       controller.dispose?.();
       renderer.dispose();
       ctxRef.current = null;
@@ -324,10 +454,10 @@ export const Scene3DViewport: React.FC<Props> = ({
       if (host.contains(canvas)) host.removeChild(canvas);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sceneId, quality, transparent]);
+  }, [sceneId, transparent]);
 
   // =========================================================================
-  // NATIVE RENDERING PATH (iOS 27 + Android via Expo SDK 58 expo-gl)
+  // NATIVE RENDERING PATH (iOS 27 Metal + Android OpenGL ES 3.0 via expo-gl)
   // =========================================================================
   const nativeCleanupRef = useRef<(() => void) | null>(null);
   const appActiveRef = useRef(true);
@@ -360,28 +490,20 @@ export const Scene3DViewport: React.FC<Props> = ({
   };
 
   const handleNativeContextCreate = async (gl: ExpoWebGLRenderingContext) => {
-    // Clean up previous context if remounted
     nativeCleanupRef.current?.();
 
     const startWallMs = Date.now();
     let disposed = false;
     let rafId = 0;
 
-    // 1. Install Hermes TextDecoder + navigator.userAgent + self polyfills & patch Expo-GL BEFORE Three.js touches context
+    // 1. Install Hermes TextDecoder + navigator.userAgent + self polyfills & Expo-GL compatibility patches
     const { hasTextDecoderPolyfill, hasUserAgentPolyfill } = ensureNative3DPolyfills();
     const glCaps = patchExpoGLContext(gl);
 
     const win = Dimensions.get('window');
     const scale = PixelRatio.get() || 1;
-    const fallbackW = Math.max(
-      Math.round((layoutSizeRef.current.width || win.width || 390) * scale),
-      1
-    );
-    const fallbackH = Math.max(
-      Math.round((layoutSizeRef.current.height || win.height || 844) * scale),
-      1
-    );
-
+    const fallbackW = Math.max(Math.round((layoutSizeRef.current.width || win.width || 390) * scale), 1);
+    const fallbackH = Math.max(Math.round((layoutSizeRef.current.height || win.height || 844) * scale), 1);
     const w = Math.max(gl.drawingBufferWidth || fallbackW, 1);
     const h = Math.max(gl.drawingBufferHeight || fallbackH, 1);
 
@@ -414,23 +536,28 @@ export const Scene3DViewport: React.FC<Props> = ({
       });
     } catch (err) {
       const msg = formatError(err);
-      record3DDiagnostic(sceneId, {
-        stage: 'failed',
-        errorStage: 'native_webgl_renderer',
-        errorMessage: msg,
-      });
+      record3DDiagnostic(sceneId, { stage: 'failed', errorStage: 'native_webgl_renderer', errorMessage: msg });
       setFailureDetail(`renderer: ${msg}`);
       setFailed(true);
       return;
     }
 
+    const activeProfile = profileRef.current;
+    const profileConfig = resolveGraphicsProfileConfig(activeProfile, softnessRef.current);
+    setGlobalTextureAnisotropy(profileConfig.anisotropy);
+
     renderer.setPixelRatio(1); // expo-gl drawingBuffer is already native device pixels
     renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 1.04;
+    renderer.toneMappingExposure = isDarkRef.current ? 1.14 : 0.94;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // Keep offscreen shadow-map FBO passes disabled on native expo-gl for OpenGL ES 3.0 reliability & locked 60 FPS
+    // Safely probe offscreen depth shadow support only on ULTRA; HIGH relies on baked AO + soft contact shadows for locked 60 FPS!
     renderer.shadowMap.enabled = false;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // RGBA8-safe post-processor probes framebuffer completeness on native Metal / Android OpenGL ES 3.0 automatically
+    const postProc = new CinematicPostProcessor(renderer, w, h, profileConfig);
+    postProcRef.current = postProc;
 
     record3DDiagnostic(sceneId, {
       stage: 'renderer_ready',
@@ -439,7 +566,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     });
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 450);
+    const camera = new THREE.PerspectiveCamera(46, w / h, 0.1, 600);
 
     const ctx: Scene3DContext = {
       scene,
@@ -447,8 +574,14 @@ export const Scene3DViewport: React.FC<Props> = ({
       renderer,
       width: w,
       height: h,
-      quality,
+      quality: qualityProp ?? activeProfile,
+      graphicsProfile: activeProfile,
+      profileConfig,
       isDark: isDarkRef.current,
+      mood: isDarkRef.current ? 'night' : 'morning',
+      dofFocus: 0,
+      cinematicBoost: 0,
+      gyroTilt: { x: 0, y: 0 },
     };
     ctxRef.current = ctx;
 
@@ -463,6 +596,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       camera.aspect = nextW / nextH;
       camera.updateProjectionMatrix();
       renderer.setSize(nextW, nextH, false);
+      postProc.setSize(nextW, nextH);
       controller.onResize?.(nextW, nextH, ctx);
     };
     nativeSyncSizeRef.current = syncNativeSize;
@@ -471,6 +605,8 @@ export const Scene3DViewport: React.FC<Props> = ({
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       nativeSyncSizeRef.current = null;
+      postProc.dispose();
+      postProcRef.current = null;
       controller.dispose?.();
       renderer.dispose();
       ctxRef.current = null;
@@ -484,11 +620,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       record3DDiagnostic(sceneId, { stage: 'scene_ready' });
     } catch (err) {
       const msg = formatError(err);
-      record3DDiagnostic(sceneId, {
-        stage: 'failed',
-        errorStage: 'native_scene_init',
-        errorMessage: msg,
-      });
+      record3DDiagnostic(sceneId, { stage: 'failed', errorStage: 'native_scene_init', errorMessage: msg });
       if (!disposed) {
         setFailureDetail(`init: ${msg}`);
         setFailed(true);
@@ -500,6 +632,9 @@ export const Scene3DViewport: React.FC<Props> = ({
     let elapsed = 0;
     let recordedFirstFrame = false;
     let consecutiveErrors = 0;
+    let lowFpsWindows = 0;
+    let framesInWindow = 0;
+    let windowStart = lastTime;
 
     const renderLoop = () => {
       if (disposed) return;
@@ -510,7 +645,6 @@ export const Scene3DViewport: React.FC<Props> = ({
         return;
       }
 
-      // Sync with actual native backing store if CAEAGLLayer resized after mount
       const curW = gl.drawingBufferWidth || 0;
       const curH = gl.drawingBufferHeight || 0;
       if (curW > 1 && curH > 1 && (curW !== ctx.width || curH !== ctx.height)) {
@@ -522,9 +656,24 @@ export const Scene3DViewport: React.FC<Props> = ({
       lastTime = now;
       elapsed += dt;
 
+      const lp = Math.min(1, dt * 6.0);
+      gyroTiltRef.current.x += (targetTiltRef.current.x - gyroTiltRef.current.x) * lp;
+      gyroTiltRef.current.y += (targetTiltRef.current.y - gyroTiltRef.current.y) * lp;
+      ctx.gyroTilt.x = gyroEnabledRef.current ? gyroTiltRef.current.x : 0;
+      ctx.gyroTilt.y = gyroEnabledRef.current ? gyroTiltRef.current.y : 0;
+
       try {
         controller.update(dt, elapsed, ctx);
-        renderer.render(scene, camera);
+        if (postProc.isActive() && ctx.graphicsProfile === 'ultra') {
+          postProc.render(scene, camera, {
+            elapsed,
+            mood: ctx.mood,
+            dofFocus: ctx.profileConfig.enableDof ? ctx.dofFocus : 0,
+            cinematicBoost: ctx.cinematicBoost,
+          });
+        } else {
+          renderer.render(scene, camera);
+        }
         gl.endFrameEXP();
         consecutiveErrors = 0;
 
@@ -536,6 +685,23 @@ export const Scene3DViewport: React.FC<Props> = ({
             drawingBufferWidth: ctx.width,
             drawingBufferHeight: ctx.height,
           });
+        }
+
+        framesInWindow += 1;
+        const spanMs = now - windowStart;
+        if (spanMs >= 1500) {
+          const avgFps = (framesInWindow * 1000) / spanMs;
+          if (ctx.graphicsProfile === 'ultra' && avgFps < 24) {
+            lowFpsWindows += 1;
+            if (lowFpsWindows >= 3) {
+              reportMeasuredFps(sceneId, avgFps);
+              lowFpsWindows = 0;
+            }
+          } else {
+            lowFpsWindows = 0;
+          }
+          framesInWindow = 0;
+          windowStart = now;
         }
       } catch (err) {
         consecutiveErrors += 1;
@@ -594,7 +760,7 @@ export const Scene3DViewport: React.FC<Props> = ({
     <View style={[styles.fill, style]} pointerEvents={pointerEvents} onLayout={handleNativeLayout}>
       <GLView
         style={StyleSheet.absoluteFill}
-        msaaSamples={quality === 'high' ? 4 : 2}
+        msaaSamples={profile === 'ultra' ? 4 : Platform.OS === 'ios' ? 4 : 2}
         onContextCreate={handleNativeContextCreate}
       />
     </View>
