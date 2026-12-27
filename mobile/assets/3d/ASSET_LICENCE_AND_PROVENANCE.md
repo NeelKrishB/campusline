@@ -1,22 +1,25 @@
-# CampusLine 3D Assets — Licence & Provenance
+# CampusLine 3D Asset Licence & Provenance Registry
 
-All 3D models, rigs, animations, and Blender source files in `mobile/assets/3d/` are **100% original creations authored specifically for CampusLine** using repeatable headless Blender 4.0.2 Python (`bpy` / `bmesh`) modeling and rigging scripts.
+All 3D models, rigs, animations, offline HDRI PMREM environment atlases, and procedural PBR texture maps in CampusLine are **100% original works** authored specifically for CampusLine using **Blender 4.0.2 (GPL-3.0)** and procedural TypeScript/Node generators. No copyrighted film assets, Hogwarts branding, or unlicensed third-party meshes are used anywhere.
 
-## Licence
-- **Copyright:** Original CampusLine project assets created for Neel & Sruthi's hackathon submission.
-- **Licence:** MIT License (compatible with commercial, academic, and open-source redistribution).
-- **Third-Party Scraped / Stock Assets:** **None.** Zero copyrighted assets, zero AI-pasted 2D character sprites, and zero external paid marketplace models were used.
+## 1. Original Blender-Authored `.blend` & `.glb` Assets (`mobile/assets/3d/models/`)
 
-## Asset Inventory & Provenance
+| Asset | Source Script / `.blend` | Description & Materials | Licence |
+|---|---|---|---|
+| `train_locomotive.glb` | `build_all_assets.py` → `source/train_locomotive.blend` | Original 4-6-0 deep-green British vintage express steam locomotive: cylindrical boiler with brass rivet bands, matte-soot smokebox & tall chimney, brass steam dome/whistle/bell, cab with glowing firebox hearth, crimson buffer beam, buffers, headlamp, spoked driving wheels, pistons, connecting rods, and heaped anthracite coal tender. | Original CampusLine Asset (MIT / Project Licence) |
+| `london_eye_capsule.glb` | `build_all_assets.py` → `source/london_eye_capsule.blend` | Glass observation capsule with elliptical shell, structural metal ribs, stabilizer cradle, interior floor deck, central bench, and subtle passenger silhouettes. | Original CampusLine Asset |
+| `attendant.glb` | `build_all_assets.py` + `human_rig_lib.py` → `source/attendant.blend` | Original rigged human railway ticket office attendant (`Idle` + `ReachTearHandOver` skeletal clips) with tailored uniform, brass accents, and warm skin materials enhanced at runtime with selective SSS. | Original CampusLine Asset |
+| `parachutist.glb` | `build_all_assets.py` + `human_rig_lib.py` → `source/parachutist.blend` | Original rigged human parachutist with articulated 10-cell canopy and 12 skinned suspension lines (`Jump`, `Deploy`, `Descend`, `Land` skeletal clips). | Original CampusLine Asset |
+| `passenger.glb` | `build_all_assets.py` + `human_rig_lib.py` → `source/passenger.blend` | Original rigged commuter character (`Walk`, `IdleWait`, `SitRide` skeletal clips) instantiated with varied coat liveries across platform & carriage. | Original CampusLine Asset |
 
-| Model (`.glb`) | Blender Source (`.blend`) | Generator Script | Rigged Bones / Animations | Description |
-|---|---|---|---|---|
-| `models/attendant.glb` | `source/attendant.blend` | `blender_scripts/build_all_assets.py` + `human_rig_lib.py` | Full Humanoid Armature + `TicketStub` bone · Clips: `Idle`, `ReachTearHandOver` | Railway Ticket Counter Attendant with sculpted face, hair bun, station cap, navy/brass uniform, 5-digit hands, and perforated ticket stub |
-| `models/parachutist.glb` | `source/parachutist.blend` | `blender_scripts/build_all_assets.py` + `human_rig_lib.py` | Full Humanoid Armature + `CanopyRoot`, `CanopyWing.L/R` · Clips: `Jump`, `Deploy`, `Descend`, `Land` | Travel adventurer with aviator goggles, bomber jacket, safety harness, articulated 10-cell ripstop canopy, and 12 skinned suspension lines locked between harness risers and canopy skirt |
-| `models/passenger.glb` | `source/passenger.blend` | `blender_scripts/build_all_assets.py` + `human_rig_lib.py` | Full Humanoid Armature · Clips: `Walk`, `WaitIdle`, `Seated` | Commuter traveler with tailored coat, leather messenger satchel, sculpted face, and 5-digit hands for station platforms and train carriages |
-| `models/london_eye_capsule.glb` | `source/london_eye_capsule.blend` | `blender_scripts/build_all_assets.py` | Static multi-material PBR assembly | Elliptical glass observation pod with dual steel stabilizer rings, mounting spindles, interior teak deck, central bench, ceiling LED bar, and subtle passenger silhouettes |
-| `models/train_locomotive.glb` | `source/train_locomotive.blend` | `blender_scripts/build_all_assets.py` | Static multi-material PBR assembly | Modern British/European express train carriage with aerodynamic nose, navy/champagne-gold metallic livery, tinted glass windows, double sliding doors, roof HVAC & pantograph, and twin bogies with flanged steel wheels |
+## 2. Offline GGX-Prefiltered HDRI PMREM CubeUV Atlases (`mobile/assets/3d/hdri/`)
 
-## Tooling Disclosure
-- Authored with **Blender 4.0.2** (`bpy` / `bmesh` / Principled BSDF / glTF 2.0 binary exporter) running headlessly in Linux.
-- *(Note: No external Tripo 3D MCP service was connected in this build environment; all assets were authored deterministically in Blender 4.0.2 so every `.blend` and `.glb` can be regenerated cleanly at any time via `blender --background --python mobile/assets/3d/blender_scripts/build_all_assets.py`.)*
+Generated offline at build time via `mobile/scripts/generate_hdri_pmrem.mjs` (336×256 RGBA8 `maxMip=6`, 64×64 mirror faces + 32×32 satin faces + 7×16×16 rough/diffuse tiles — zero runtime `PMREMGenerator` / `HalfFloatType` / `EXT_color_buffer_float` on mobile):
+- `morning_pmrem.cub` — Crisp London morning blue sky, 16° morning sun, peach horizon, soft clouds.
+- `afternoon_pmrem.cub` — Golden afternoon sun & luminous sky reflections.
+- `dusk_pmrem.cub` — Amber-rose-violet London sunset transition.
+- `night_pmrem.cub` — Deep midnight-indigo `#0B1230` zenith with golden London architectural skyline & Thames reflections.
+
+## 3. Procedural PBR Maps & Shaders (`mobile/src/graphics3d/`)
+- `materials.ts`: 100% original procedural RGBA8 normal, roughness, metalness, baked corner AO, contact shadow, Victorian red-brick, limestone, glass tower, warehouse, asphalt road, puddle roughness, heritage carpet, tufted velvet, steam puff, and sakura petal textures.
+- `shaders.ts` & `postProcess.ts`: Original GLSL ES 3.00 / WebGL2 shaders for Schlick Fresnel, selective skin SSS, Thames planar water reflections & caustics, and RGBA8-safe combined cinematic post-processing.

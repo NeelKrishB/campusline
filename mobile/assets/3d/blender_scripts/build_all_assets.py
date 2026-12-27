@@ -571,96 +571,159 @@ def build_london_eye_capsule():
 
 
 # =============================================================================
-# 5. EXPRESS RAILWAY TRAIN LOCOMOTIVE / CARRIAGE
+# 5. ORIGINAL DEEP-GREEN BRITISH VINTAGE EXPRESS STEAM LOCOMOTIVE (4-6-0)
 # =============================================================================
 def build_train_locomotive():
     clear_scene()
-    body_mat = make_pbr_mat("Train_NavyBody", (0.08, 0.16, 0.30), roughness=0.26, metallic=0.68, coat=0.75)
-    roof_mat = make_pbr_mat("Train_RoofSilver", (0.52, 0.56, 0.62), roughness=0.34, metallic=0.78)
-    gold_mat = make_pbr_mat("Train_ChampagneGold", (0.88, 0.68, 0.22), roughness=0.22, metallic=0.90)
-    glass_mat = make_pbr_mat("Train_TintedGlass", (0.06, 0.12, 0.18), roughness=0.06, metallic=0.25, coat=1.0)
-    steel_mat = make_pbr_mat("Train_BogieSteel", (0.20, 0.22, 0.25), roughness=0.42, metallic=0.86)
-    wheel_mat = make_pbr_mat("Train_SteelWheel", (0.64, 0.66, 0.70), roughness=0.24, metallic=0.92)
-    headlamp_mat = make_pbr_mat("Train_Headlamp", (1.0, 0.96, 0.84), roughness=0.1, emission=(1.0, 0.93, 0.74), emission_strength=3.5)
-    door_strip_mat = make_pbr_mat("Train_DoorAmber", (0.98, 0.72, 0.12), roughness=0.25, emission=(0.98, 0.68, 0.12), emission_strength=1.2)
-    interior_glow = make_pbr_mat("Train_InteriorGlow", (0.98, 0.88, 0.66), roughness=0.4, emission=(0.98, 0.84, 0.58), emission_strength=0.9)
+    # Original deep British Racing Green lacquered livery with brass lining & soot-weathered roof
+    green_lacquer = make_pbr_mat("Steam_BritishGreen", (0.028, 0.165, 0.088), roughness=0.22, metallic=0.14, coat=0.90)
+    soot_black = make_pbr_mat("Steam_SootSmokebox", (0.042, 0.044, 0.048), roughness=0.58, metallic=0.55)
+    roof_soot = make_pbr_mat("Steam_WeatheredRoof", (0.09, 0.095, 0.10), roughness=0.72, metallic=0.35)
+    brass_mat = make_pbr_mat("Steam_AgedBrass", (0.86, 0.65, 0.20), roughness=0.24, metallic=0.96)
+    crimson_beam = make_pbr_mat("Steam_BufferBeam", (0.44, 0.055, 0.048), roughness=0.28, metallic=0.12, coat=0.75)
+    steel_rod = make_pbr_mat("Steam_PolishedSteel", (0.76, 0.78, 0.82), roughness=0.20, metallic=0.95)
+    wheel_iron = make_pbr_mat("Steam_CastIronWheel", (0.14, 0.16, 0.17), roughness=0.44, metallic=0.84)
+    glass_mat = make_pbr_mat("Steam_CabGlass", (0.08, 0.14, 0.18), roughness=0.06, metallic=0.22, coat=1.0)
+    headlamp_mat = make_pbr_mat("Steam_Headlamp", (1.0, 0.94, 0.76), roughness=0.12, emission=(1.0, 0.90, 0.62), emission_strength=4.2)
+    firebox_mat = make_pbr_mat("Steam_FireboxGlow", (1.0, 0.34, 0.04), roughness=0.35, emission=(1.0, 0.38, 0.06), emission_strength=5.0)
+    coal_mat = make_pbr_mat("Steam_AnthraciteCoal", (0.022, 0.024, 0.028), roughness=0.78, metallic=0.12)
 
-    # Express train carriage oriented along Y axis (length 11.4m, width 2.85m, height 3.45m, rails at Z=0)
-    # Main sculpted aluminum body shell
-    create_box("CarriageBody", Vector((0, 0, 2.02)), (2.82, 10.6, 2.48), bevel=0.14, mat=body_mat)
-    # Tapered aerodynamic nose cone at +Y end
-    nose_rings = [
-        (Vector((0, 5.15, 2.02)), 1.38, 1.22, 0.0),
-        (Vector((0, 5.75, 1.88)), 1.26, 1.05, 0.0),
-        (Vector((0, 6.28, 1.62)), 0.98, 0.76, 0.0),
-        (Vector((0, 6.62, 1.34)), 0.56, 0.42, 0.0),
-    ]
-    # Note: nose loft along Y by building along Z then rotating -90 deg X
-    nose = create_loft_mesh(
-        "AeroNose",
-        [
-            (Vector((0, 0.0, 0.0)), 1.38, 1.18, 0.0),
-            (Vector((0, 0.12, 0.58)), 1.24, 1.00, 0.0),
-            (Vector((0, 0.34, 1.12)), 0.95, 0.72, 0.0),
-            (Vector((0, 0.56, 1.48)), 0.52, 0.38, 0.0),
-        ],
-        segments=20,
-        mat=body_mat,
-        subsurf=1,
-    )
-    nose.rotation_euler = (-math.pi / 2, 0, 0)
-    nose.location = Vector((0, 5.12, 2.02))
+    # Locomotive oriented along +Y (front buffers at +5.85m, rear tender coupling at -5.75m, rails at Z=0)
+    # 1. Heavy steel chassis frame & full-length running plate with brass trim lining
+    create_box("ChassisFrame", Vector((0, 0.85, 0.96)), (1.58, 9.2, 0.56), bevel=0.04, mat=soot_black)
+    create_box("RunningPlate", Vector((0, 0.85, 1.46)), (2.56, 9.5, 0.12), bevel=0.025, mat=green_lacquer)
+    for sx in (-1.29, 1.29):
+        create_box(f"BrassRunningTrim_{sx:+.2f}", Vector((sx, 0.85, 1.47)), (0.035, 9.45, 0.055), bevel=0.008, mat=brass_mat)
+        # Curved wheel splashers along the driving wheels
+        for wy in (-0.3, 1.45, 3.2):
+            create_box(f"Splasher_{sx:+.2f}_{wy:+.2f}", Vector((sx * 0.86, wy, 1.66)), (0.34, 1.45, 0.32), bevel=0.08, mat=green_lacquer)
 
-    # Brushed roof fairing + HVAC pods + diamond pantograph
-    create_box("RoofCap", Vector((0, -0.1, 3.30)), (2.42, 10.2, 0.34), bevel=0.14, mat=roof_mat)
-    for hy in (-2.8, 2.2):
-        create_box(f"RoofHVAC_{hy:+.1f}", Vector((0, hy, 3.52)), (1.58, 2.1, 0.24), bevel=0.05, mat=steel_mat)
-    # Pantograph frame
-    create_cylinder("PantoArm1", Vector((-0.4, -0.6, 3.50)), Vector((-0.4, 0.2, 4.02)), 0.025, 0.025, segs=8, mat=steel_mat)
-    create_cylinder("PantoArm2", Vector((0.4, -0.6, 3.50)), Vector((0.4, 0.2, 4.02)), 0.025, 0.025, segs=8, mat=steel_mat)
-    create_box("PantoCollector", Vector((0, 0.2, 4.06)), (1.42, 0.16, 0.05), bevel=0.01, mat=gold_mat)
+    # 2. Cylindrical Boiler (deep lacquered green) + Raised Brass Rivet Bands
+    create_cylinder("MainBoiler", Vector((0, -1.05, 2.38)), Vector((0, 3.45, 2.38)), 0.94, 0.91, segs=28, mat=green_lacquer)
+    # Raised brass boiler rivet bands + tiny rivet studs around circumference
+    for by in (-0.75, 0.10, 0.95, 1.80, 2.65, 3.38):
+        create_cylinder(f"BoilerBand_{by:+.2f}", Vector((0, by - 0.045, 2.38)), Vector((0, by + 0.045, 2.38)), 0.955, 0.955, segs=28, mat=brass_mat)
+        for ri in range(12):
+            ang = (ri / 12.0) * math.pi * 2
+            rx = math.cos(ang) * 0.96
+            rz = 2.38 + math.sin(ang) * 0.96
+            if rz > 1.55:
+                create_uv_sphere(f"Rivet_{by:+.2f}_{ri}", Vector((rx, by, rz)), (0.022, 0.022, 0.022), mat=brass_mat, segs=6, rings=4)
 
-    # Metallic champagne-gold livery stripe along both sides
-    for sx in (-1.42, 1.42):
-        create_box(f"GoldLivery_{sx:+.1f}", Vector((sx, 0.0, 1.56)), (0.04, 10.5, 0.18), bevel=0.01, mat=gold_mat)
-        # Warm glowing interior band visible inside windows
-        create_box(f"InteriorGlow_{sx:+.1f}", Vector((sx * 0.94, 0.0, 2.28)), (0.06, 9.2, 0.92), bevel=0.0, mat=interior_glow)
+    # 3. Matte-Soot Cylindrical Smokebox + Bolted Saddle + Smokebox Door + Dart Handle
+    create_cylinder("Smokebox", Vector((0, 3.45, 2.38)), Vector((0, 5.15, 2.38)), 0.95, 0.95, segs=28, mat=soot_black)
+    create_box("SmokeboxSaddle", Vector((0, 4.30, 1.72)), (1.52, 1.55, 0.62), bevel=0.05, mat=soot_black)
+    create_uv_sphere("SmokeboxDoor", Vector((0, 5.12, 2.38)), (0.86, 0.24, 0.86), mat=soot_black, segs=24, rings=12)
+    create_cylinder("SmokeboxDoorRing", Vector((0, 5.10, 2.38)), Vector((0, 5.18, 2.38)), 0.89, 0.89, segs=24, mat=brass_mat)
+    create_box("DoorDartH", Vector((0, 5.38, 2.38)), (0.34, 0.04, 0.045), bevel=0.01, mat=brass_mat)
+    create_box("DoorDartV", Vector((0, 5.38, 2.38)), (0.045, 0.04, 0.34), bevel=0.01, mat=brass_mat)
 
-        # Panoramic tinted glass passenger windows (6 per side)
-        for wy in (-3.9, -2.3, -0.7, 0.9, 2.5, 4.1):
-            create_box(f"Window_{sx:+.1f}_{wy:+.1f}", Vector((sx * 0.995, wy, 2.34)), (0.05, 1.24, 0.88), bevel=0.025, mat=glass_mat)
+    # 4. Tall Flared Chimney, Brass Steam Dome, Sand Dome, Dual Brass Whistle & Swinging Brass Bell
+    create_cylinder("TallChimney", Vector((0, 4.38, 3.15)), Vector((0, 4.38, 4.22)), 0.28, 0.24, segs=20, mat=soot_black)
+    create_cylinder("ChimneyCapBrass", Vector((0, 4.38, 4.18)), Vector((0, 4.38, 4.34)), 0.26, 0.34, segs=20, mat=brass_mat)
+    # Steam dome (brass) & secondary sand dome (green + brass ring)
+    create_cylinder("SteamDomeBase", Vector((0, 1.55, 3.18)), Vector((0, 1.55, 3.74)), 0.44, 0.40, segs=22, mat=brass_mat)
+    create_uv_sphere("SteamDomeTop", Vector((0, 1.55, 3.74)), (0.40, 0.40, 0.36), mat=brass_mat, segs=20, rings=12)
+    create_cylinder("SandDomeBase", Vector((0, 0.25, 3.18)), Vector((0, 0.25, 3.58)), 0.36, 0.34, segs=20, mat=green_lacquer)
+    create_uv_sphere("SandDomeTop", Vector((0, 0.25, 3.58)), (0.34, 0.34, 0.26), mat=brass_mat, segs=18, rings=10)
+    # Brass Whistle & Brass Bell mounted ahead of cab
+    create_cylinder("BrassWhistle1", Vector((0.18, -0.58, 3.25)), Vector((0.18, -0.58, 3.72)), 0.055, 0.055, segs=12, mat=brass_mat)
+    create_cylinder("BrassWhistle2", Vector((-0.18, -0.58, 3.25)), Vector((-0.18, -0.58, 3.62)), 0.045, 0.045, segs=12, mat=brass_mat)
+    create_cylinder("BellYoke", Vector((0, 2.85, 3.28)), Vector((0, 2.85, 3.66)), 0.035, 0.035, segs=10, mat=brass_mat)
+    create_cylinder("BrassBell", Vector((0, 2.85, 3.36)), Vector((0, 2.85, 3.60)), 0.18, 0.10, segs=18, mat=brass_mat)
 
-        # Recessed double sliding boarding doors + illuminated amber door edge
-        for dy in (-4.75, 3.32):
-            create_box(f"DoorFrame_{sx:+.1f}_{dy:+.1f}", Vector((sx * 1.002, dy, 1.88)), (0.04, 1.12, 1.98), bevel=0.015, mat=roof_mat)
-            create_box(f"DoorGlass_{sx:+.1f}_{dy:+.1f}", Vector((sx * 1.012, dy, 2.28)), (0.03, 0.72, 0.82), bevel=0.015, mat=glass_mat)
-            create_box(f"DoorThreshold_{sx:+.1f}_{dy:+.1f}", Vector((sx * 1.015, dy, 0.92)), (0.06, 1.14, 0.07), bevel=0.01, mat=door_strip_mat)
+    # Brass handrails running along both sides of the boiler
+    for sx in (-1.02, 1.02):
+        create_cylinder(f"BoilerHandrail_{sx:+.2f}", Vector((sx, -1.0, 2.52)), Vector((sx, 4.95, 2.52)), 0.024, 0.024, segs=8, mat=brass_mat)
 
-    # Cab windshield + glowing LED twin headlamps
-    create_box("CabWindshield", Vector((0, 5.92, 2.24)), (1.96, 0.42, 0.78), rot_euler=(-0.55, 0, 0), bevel=0.04, mat=glass_mat)
-    for hx in (-0.68, 0.68):
-        create_uv_sphere(f"Headlamp_{hx:+.1f}", Vector((hx, 6.46, 1.48)), (0.14, 0.08, 0.10), mat=headlamp_mat, segs=12, rings=8)
+    # 5. Engineer's Cab (deep green sides, brass window spectacles, arched soot-weathered roof & GLOWING FIREBOX!)
+    for sx in (-1.18, 1.18):
+        create_box(f"CabSideLower_{sx:+.2f}", Vector((sx, -2.05, 2.22)), (0.14, 2.05, 1.44), bevel=0.03, mat=green_lacquer)
+        create_box(f"CabBrassPanel_{sx:+.2f}", Vector((sx * 1.04, -2.05, 2.22)), (0.03, 1.72, 0.92), bevel=0.01, mat=brass_mat)
+        create_box(f"CabSidePillarF_{sx:+.2f}", Vector((sx, -1.12, 3.32)), (0.14, 0.18, 0.88), bevel=0.02, mat=green_lacquer)
+        create_box(f"CabSidePillarR_{sx:+.2f}", Vector((sx, -2.98, 3.32)), (0.14, 0.18, 0.88), bevel=0.02, mat=green_lacquer)
+        create_box(f"CabSideGlass_{sx:+.2f}", Vector((sx, -2.05, 3.32)), (0.06, 1.68, 0.72), bevel=0.01, mat=glass_mat)
+    create_box("CabFrontWall", Vector((0, -1.06, 2.75)), (2.42, 0.16, 2.25), bevel=0.03, mat=green_lacquer)
+    # Circular brass spectacle windows on cab front
+    for sx in (-0.64, 0.64):
+        create_cylinder(f"SpectacleRim_{sx:+.2f}", Vector((sx, -0.96, 3.38)), Vector((sx, -1.04, 3.38)), 0.24, 0.24, segs=18, mat=brass_mat)
+        create_cylinder(f"SpectacleGlass_{sx:+.2f}", Vector((sx, -0.94, 3.38)), Vector((sx, -1.02, 3.38)), 0.19, 0.19, segs=16, mat=glass_mat)
+    # Arched weathered soot-darkened cab roof
+    create_cylinder("CabArchedRoof", Vector((0, -3.22, 3.68)), Vector((0, -0.88, 3.68)), 1.38, 1.38, segs=24, mat=roof_soot)
+    # Glowing orange-amber Firebox inside the open cab interior!
+    create_box("FireboxHousing", Vector((0, -1.35, 2.02)), (1.18, 0.52, 1.08), bevel=0.04, mat=soot_black)
+    create_box("FireboxHearthGlow", Vector((0, -1.62, 1.98)), (0.72, 0.08, 0.56), bevel=0.02, mat=firebox_mat)
 
-    # Underbody equipment skirt & twin detailed steel bogies with 4 flanged wheels each!
-    create_box("UnderbodySkirt", Vector((0, 0, 0.78)), (2.52, 8.8, 0.42), bevel=0.05, mat=steel_mat)
-    for by in (-3.6, 3.6):
-        create_box(f"BogieFrame_{by:+.1f}", Vector((0, by, 0.56)), (2.06, 2.35, 0.32), bevel=0.04, mat=steel_mat)
-        for ay in (-0.82, 0.82):
-            create_cylinder(f"Axle_{by:+.1f}_{ay:+.1f}", Vector((-1.15, by + ay, 0.42)), Vector((1.15, by + ay, 0.42)), 0.08, 0.08, segs=10, mat=steel_mat)
-            for wx in (-0.76, 0.76):
-                create_cylinder(f"Wheel_{by:+.1f}_{ay:+.1f}_{wx:+.1f}", Vector((wx - 0.07, by + ay, 0.42)), Vector((wx + 0.07, by + ay, 0.42)), 0.42, 0.42, segs=20, mat=wheel_mat)
+    # 6. Front Crimson Buffer Beam, Twin Spring Buffers, Chain Coupling & Gleaming Brass Headlamp
+    create_box("FrontBufferBeam", Vector((0, 5.56, 1.18)), (2.68, 0.26, 0.52), bevel=0.03, mat=crimson_beam)
+    for bx in (-0.90, 0.90):
+        create_cylinder(f"BufferShank_{bx:+.2f}", Vector((bx, 5.66, 1.18)), Vector((bx, 6.02, 1.18)), 0.12, 0.10, segs=14, mat=soot_black)
+        create_cylinder(f"BufferPlate_{bx:+.2f}", Vector((bx, 6.02, 1.18)), Vector((bx, 6.10, 1.18)), 0.24, 0.24, segs=18, mat=steel_rod)
+    # Central steel coupling hook + guard irons
+    create_box("FrontCoupling", Vector((0, 5.84, 1.12)), (0.14, 0.42, 0.18), bevel=0.02, mat=steel_rod)
+    for gx in (-0.76, 0.76):
+        create_box(f"RailGuard_{gx:+.2f}", Vector((gx, 5.44, 0.52)), (0.08, 0.28, 0.68), bevel=0.01, mat=soot_black)
+    # Prominent Heritage Brass Headlamp mounted cleanly at smokebox front
+    create_cylinder("HeadlampHousing", Vector((0, 5.26, 3.24)), Vector((0, 5.54, 3.24)), 0.24, 0.22, segs=18, mat=brass_mat)
+    create_cylinder("HeadlampLens", Vector((0, 5.52, 3.24)), Vector((0, 5.60, 3.24)), 0.19, 0.19, segs=18, mat=headlamp_mat)
 
-    # Rear flexible vestibule gangway
-    create_box("Gangway", Vector((0, -5.52, 1.98)), (2.06, 0.56, 2.18), bevel=0.06, mat=steel_mat)
+    # 7. Spoked Driving Wheels (3 pairs = 6 large wheels), External Cylinders/Pistons & Connecting Rods!
+    for wy in (-0.30, 1.45, 3.20):
+        create_cylinder(f"DriveAxle_{wy:+.2f}", Vector((-0.92, wy, 0.88)), Vector((0.92, wy, 0.88)), 0.11, 0.11, segs=12, mat=soot_black)
+        for sx in (-0.82, 0.82):
+            # Steel flanged outer tire + cast-iron rim
+            create_cylinder(f"DriveTire_{sx:+.2f}_{wy:+.2f}", Vector((sx - 0.08, wy, 0.88)), Vector((sx + 0.08, wy, 0.88)), 0.88, 0.88, segs=24, mat=steel_rod)
+            create_cylinder(f"DriveInnerRim_{sx:+.2f}_{wy:+.2f}", Vector((sx - 0.09, wy, 0.88)), Vector((sx + 0.09, wy, 0.88)), 0.78, 0.78, segs=24, mat=wheel_iron)
+            create_cylinder(f"DriveHub_{sx:+.2f}_{wy:+.2f}", Vector((sx - 0.11, wy, 0.88)), Vector((sx + 0.11, wy, 0.88)), 0.22, 0.22, segs=14, mat=brass_mat)
+            # 10 Radial Spokes per driving wheel
+            for si in range(10):
+                ang = (si / 10.0) * math.pi * 2
+                p1 = Vector((sx, wy + math.cos(ang) * 0.18, 0.88 + math.sin(ang) * 0.18))
+                p2 = Vector((sx, wy + math.cos(ang) * 0.76, 0.88 + math.sin(ang) * 0.76))
+                create_cylinder(f"Spoke_{sx:+.2f}_{wy:+.2f}_{si}", p1, p2, 0.028, 0.024, segs=6, mat=wheel_iron)
 
-    # Merge static multi-material sub-meshes into 1 optimized mesh for low draw-call 60fps rendering!
+    # Front Bogie Pony Wheels (2 pairs)
+    for py in (4.35, 5.15):
+        create_cylinder(f"PonyAxle_{py:+.2f}", Vector((-0.88, py, 0.44)), Vector((0.88, py, 0.44)), 0.07, 0.07, segs=10, mat=soot_black)
+        for sx in (-0.82, 0.82):
+            create_cylinder(f"PonyWheel_{sx:+.2f}_{py:+.2f}", Vector((sx - 0.07, py, 0.44)), Vector((sx + 0.07, py, 0.44)), 0.44, 0.44, segs=18, mat=steel_rod)
+            create_cylinder(f"PonyHub_{sx:+.2f}_{py:+.2f}", Vector((sx - 0.085, py, 0.44)), Vector((sx + 0.085, py, 0.44)), 0.34, 0.34, segs=16, mat=wheel_iron)
+
+    # External Steam Piston Cylinders, Piston Rods, Crossheads & Steel Coupling/Connecting Rods
+    for sx in (-1.06, 1.06):
+        create_cylinder(f"SteamCylinder_{sx:+.2f}", Vector((sx, 3.95, 0.88)), Vector((sx, 4.98, 0.88)), 0.34, 0.34, segs=18, mat=soot_black)
+        create_cylinder(f"CylinderBrassCap_{sx:+.2f}", Vector((sx, 4.98, 0.88)), Vector((sx, 5.06, 0.88)), 0.35, 0.33, segs=18, mat=brass_mat)
+        # Main piston rod & connecting rod linking cylinder to middle driving wheel
+        create_cylinder(f"PistonRod_{sx:+.2f}", Vector((sx, 1.45, 0.88)), Vector((sx, 4.02, 0.88)), 0.055, 0.055, segs=10, mat=steel_rod)
+        # Coupling side rod connecting all 3 driving wheel crankpins
+        create_box(f"SideCouplingRod_{sx:+.2f}", Vector((sx * 0.94, 1.45, 0.62)), (0.06, 3.72, 0.11), bevel=0.015, mat=steel_rod)
+
+    # 8. Coupled Heritage Coal Tender (deep green livery + brass paneling + heaped coal + rear coupling)
+    create_box("TenderChassis", Vector((0, -4.55, 0.98)), (2.42, 2.75, 0.36), bevel=0.03, mat=soot_black)
+    create_box("TenderBody", Vector((0, -4.55, 1.98)), (2.38, 2.65, 1.56), bevel=0.06, mat=green_lacquer)
+    for sx in (-1.20, 1.20):
+        create_box(f"TenderBrassTrim_{sx:+.2f}", Vector((sx, -4.55, 1.98)), (0.03, 2.28, 0.96), bevel=0.01, mat=brass_mat)
+    # Heaped anthracite coal load in tender
+    for ci, (cx, cy, cz, rx, ry, rz) in enumerate([
+        (0.0, -4.55, 2.86, 0.96, 1.05, 0.34),
+        (-0.38, -4.25, 2.94, 0.42, 0.48, 0.24),
+        (0.42, -4.82, 2.90, 0.44, 0.50, 0.22),
+    ]):
+        create_uv_sphere(f"CoalHeap_{ci}", Vector((cx, cy, cz)), (rx, ry, rz), mat=coal_mat, segs=10, rings=6)
+    for ty in (-3.85, -5.25):
+        for sx in (-0.82, 0.82):
+            create_cylinder(f"TenderWheel_{sx:+.2f}_{ty:+.2f}", Vector((sx - 0.07, ty, 0.52)), Vector((sx + 0.07, ty, 0.52)), 0.52, 0.52, segs=18, mat=steel_rod)
+    create_box("RearBufferBeam", Vector((0, -5.92, 1.12)), (2.46, 0.18, 0.42), bevel=0.02, mat=crimson_beam)
+    create_box("RearCoupling", Vector((0, -6.12, 1.10)), (0.14, 0.36, 0.16), bevel=0.02, mat=steel_rod)
+
+    # Merge static multi-material sub-meshes into 1 draw-call-optimized mesh!
     bpy.ops.object.select_all(action="DESELECT")
     mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     for o in mesh_objs:
         o.select_set(True)
     bpy.context.view_layer.objects.active = mesh_objs[0]
     bpy.ops.object.join()
-    bpy.context.active_object.name = "ExpressTrain_Optimized"
+    bpy.context.active_object.name = "VintageSteamExpress_Optimized"
 
     export_blend_and_glb(
         os.path.join(SRC_DIR, "train_locomotive.blend"),
@@ -669,10 +732,21 @@ def build_train_locomotive():
 
 
 if __name__ == "__main__":
-    print("=== Building CampusLine Original 3D Assets in Blender 4.0 ===")
-    build_attendant()
-    build_parachutist()
-    build_passenger()
-    build_london_eye_capsule()
-    build_train_locomotive()
-    print("=== All 5 .blend and .glb assets generated successfully! ===")
+    only = None
+    if "--only" in sys.argv:
+        idx = sys.argv.index("--only")
+        if idx + 1 < len(sys.argv):
+            only = sys.argv[idx + 1]
+    print(f"=== Building CampusLine Original 3D Assets in Blender 4.0 (only={only}) ===")
+    if only in (None, "attendant"):
+        build_attendant()
+    if only in (None, "parachutist"):
+        build_parachutist()
+    if only in (None, "passenger"):
+        build_passenger()
+    if only in (None, "london_eye_capsule"):
+        build_london_eye_capsule()
+    if only in (None, "train_locomotive"):
+        build_train_locomotive()
+    print("=== Requested .blend and .glb assets generated successfully! ===")
+
