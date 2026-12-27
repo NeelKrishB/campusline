@@ -77,7 +77,6 @@ function loadTsModule(relPath, extraMocks = {}) {
 const glCompat = loadTsModule('../src/graphics3d/glCompat.ts');
 const materials = loadTsModule('../src/graphics3d/materials.ts');
 const shaders = loadTsModule('../src/graphics3d/shaders.ts');
-const lighting = loadTsModule('../src/graphics3d/lighting.ts');
 
 // Step 1A: Prove that WITHOUT our navigator.userAgent patch, GLTFLoader crashes with the EXACT iPhone error!
 {
@@ -510,10 +509,39 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = false;
 
 // ---------------------------------------------------------------------------
-// 4. Initialize & Render ALL 5 Upgraded 3D Scenes (Day, Night & Portrait/Landscape Resize!)
+// 4. Validate ALL 4 offline GGX-prefiltered PMREM .cub binary atlases (336x256, maxMip=6)
+// ---------------------------------------------------------------------------
+const HDRI_DIR = path.resolve(__dirname, '../assets/3d/hdri');
+const preloadedPmrems = {};
+for (const mood of ['morning', 'afternoon', 'dusk', 'night']) {
+  const raw = fs.readFileSync(path.join(HDRI_DIR, `${mood}_pmrem.cub`));
+  const hdr = new DataView(raw.buffer, raw.byteOffset, 16);
+  const magic = String.fromCharCode(hdr.getUint8(0), hdr.getUint8(1), hdr.getUint8(2), hdr.getUint8(3));
+  const w = hdr.getUint16(6, true);
+  const h = hdr.getUint16(8, true);
+  const maxMip = hdr.getUint16(10, true);
+  if (magic !== 'CLPM' || w !== 336 || h !== 256 || maxMip !== 6 || raw.length < 16 + w * h * 4) {
+    throw new Error(`FAIL: Invalid offline PMREM ${mood}_pmrem.cub (${magic} ${w}x${h} mip=${maxMip})`);
+  }
+  const pixels = new Uint8Array(raw.buffer, raw.byteOffset + 16, w * h * 4);
+  const tex = new THREE.DataTexture(pixels, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  tex.mapping = THREE.CubeUVReflectionMapping;
+  tex.colorSpace = THREE.LinearSRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  preloadedPmrems[mood] = tex;
+}
+console.log('[PASS] Verified all 4 offline HDRI PMREM .cub atlases (morning, afternoon, dusk, night — 336x256 maxMip=6 RGBA8)');
+
+// ---------------------------------------------------------------------------
+// 5. Initialize & Render ALL 5 Upgraded 3D Scenes (Day, Night, HIGH, ULTRA & Resize!)
 // ---------------------------------------------------------------------------
 const assetLoaderMock = {
   loadGlbAsset: async (key) => parsedModels[key],
+  getCachedPmremSync: (mood) => preloadedPmrems[mood] || null,
+  loadPrecomputedPmrem: async (mood) => preloadedPmrems[mood],
+  preloadCorePmrems: () => {},
   cloneGlbInstance: (asset, opts) => {
     const root = SkeletonUtils.clone(asset.scene);
     root.traverse((obj) => {
@@ -537,10 +565,15 @@ const assetLoaderMock = {
   },
 };
 
+const lightingWithPmrem = loadTsModule('../src/graphics3d/lighting.ts', {
+  './assetLoader': assetLoaderMock,
+  './shaders': shaders,
+});
+
 const graphicsIndexMock = {
   ...materials,
   ...shaders,
-  ...lighting,
+  ...lightingWithPmrem,
   ...assetLoaderMock,
   ...glCompat,
 };
@@ -551,9 +584,45 @@ const ticketMod = loadTsModule('../src/graphics3d/scenes/TicketCounterScene.ts',
 const platformMod = loadTsModule('../src/graphics3d/scenes/PlatformTrainScene.ts', { '../index': graphicsIndexMock });
 const carriageMod = loadTsModule('../src/graphics3d/scenes/TrainCarriageScene.ts', { '../index': graphicsIndexMock });
 
+const HIGH_CFG = {
+  profile: 'high',
+  shadowMapSize: 1024,
+  shadowPcfRadius: 2.2,
+  enableRealtimeShadows: false,
+  reflectionResolutionScale: 0.5,
+  reflectionUpdateInterval: 2,
+  anisotropy: 4,
+  maxDpr: 1.5,
+  msaaSamples: 4,
+  enablePostProcessing: false,
+  bloomStrength: 0.64,
+  vignetteStrength: 0.12,
+  grainStrength: 0.014,
+  enableDof: true,
+  lodDetail: 0.78,
+  capsuleCount: 20,
+  particleScale: 0.68,
+};
+
+const ULTRA_CFG = {
+  ...HIGH_CFG,
+  profile: 'ultra',
+  shadowMapSize: 2048,
+  shadowPcfRadius: 3.8,
+  reflectionResolutionScale: 1.0,
+  reflectionUpdateInterval: 1,
+  anisotropy: 8,
+  maxDpr: 2.0,
+  bloomStrength: 0.92,
+  grainStrength: 0.022,
+  lodDetail: 1.0,
+  capsuleCount: 24,
+  particleScale: 1.0,
+};
+
 const sceneRunners = [
   {
-    name: 'LondonEyeScene (Champagne-Gold PBR + 24 Capsules + Thames Reflections + Day/Night/Resize)',
+    name: 'LondonEyeScene (Silver Day / Gold Night + Edge-On 78% Pod + Living London + Sun Arc + Drone Show)',
     make: () =>
       londonEyeMod.createLondonEyeController({
         current: {
@@ -562,59 +631,56 @@ const sceneRunners = [
           emptyMode: false,
           zoomProgress: 0,
           activeAccentHex: '#FBBF24',
+          timeOfDayHour: null,
+          activeOccupancyRatio: 0.5,
+          nextDeadlineDateIso: '2026-12-28T14:30:00Z',
+          droneShowKey: 1,
         },
       }),
     verifyCamera: (camera) => {
       camera.updateMatrixWorld(true);
-      const pts = {
-        wheelCenter: new THREE.Vector3(-4.2, 13.0, -2.0),
-        focalPod: new THREE.Vector3(-4.2 + 12.32, 13.0, -2.0),
-        wheelTop: new THREE.Vector3(-4.2, 13.0 + 11.4, -2.0),
-        wheelBottom: new THREE.Vector3(-4.2, 13.0 - 11.4, -2.0),
-        bigBenClock: new THREE.Vector3(-7.5, 23.8, -46.0),
-      };
+      const focalCenter = new THREE.Vector3(-4.2 + 13.8 + 1.05, 15.0, -2.0);
+      const podAbove = new THREE.Vector3(-4.2 + Math.cos(Math.PI / 10) * 14.85, 15.0 + Math.sin(Math.PI / 10) * 14.85, -2.0);
+      const podBelow = new THREE.Vector3(-4.2 + Math.cos(-Math.PI / 10) * 14.85, 15.0 + Math.sin(-Math.PI / 10) * 14.85, -2.0);
+      const pts = { focalCenter, podAbove, podBelow };
       const proj = {};
       for (const [k, v] of Object.entries(pts)) {
         const ndc = v.clone().project(camera);
-        proj[k] = {
-          x: Number(ndc.x.toFixed(3)),
-          y: Number(ndc.y.toFixed(3)),
-          z: Number(ndc.z.toFixed(5)),
-        };
+        proj[k] = { x: Number(ndc.x.toFixed(3)), y: Number(ndc.y.toFixed(3)), z: Number(ndc.z.toFixed(5)) };
       }
-      console.log('  [iPhone 14 Pro 1179x2556 NDC projections]', proj);
-      if (Math.abs(proj.wheelCenter.x) > 0.85 || Math.abs(proj.wheelCenter.y) > 0.85) {
-        throw new Error(`FAIL: Wheel center off-screen on iPhone portrait: ${JSON.stringify(proj.wheelCenter)}`);
-      }
-      if (Math.abs(proj.bigBenClock.x) > 1.0 || Math.abs(proj.bigBenClock.y) > 1.0) {
-        throw new Error(`FAIL: Big Ben off-screen on iPhone portrait: ${JSON.stringify(proj.bigBenClock)}`);
+      console.log('  [iPhone 14 Pro 1179x2556 Edge-On Capsule NDC projections]', proj);
+      if (Math.abs(proj.focalCenter.x) > 0.65 || Math.abs(proj.focalCenter.y) > 0.45) {
+        throw new Error(`FAIL: Foreground edge-on focal capsule not centered on iPhone portrait: ${JSON.stringify(proj.focalCenter)}`);
       }
     },
   },
   {
-    name: 'ParachuteScene (Rigged Parachutist + SSS + Fresnel Launch Pod + Thames)',
+    name: 'ParachuteScene (Rigged Parachutist + Wind Streaks + Dust Puff Landing + Thames)',
     make: () => parachuteMod.createParachuteSequenceController({}),
   },
   {
-    name: 'TicketCounterScene (Rigged Attendant + Skin SSS + PBR Counter + Fresnel Glass)',
+    name: 'TicketCounterScene (Awning + Pendulum Clock + Stamp + Dust Motes + Rigged Attendant SSS)',
     make: () =>
       ticketMod.createTicketCounterController({
         current: { tearing: true, tearSeqId: 1, accentHex: '#F59E0B' },
       }),
   },
   {
-    name: 'PlatformTrainScene (30/70 Express Train + Commuters SSS + Contact Shadows)',
-    make: () => platformMod.createPlatformTrainController('#0EA5E9'),
+    name: 'PlatformTrainScene (Full-Screen 40/60 Deep-Green Vintage Steam Locomotive + Steam + Commuters)',
+    make: () => platformMod.createPlatformTrainController('#0EA5E9', { current: { boarding: false } }),
   },
   {
-    name: 'TrainCarriageScene (Mahogany PBR + Fresnel Windows + Seated Commuters SSS + Paper Plane)',
-    make: () => carriageMod.createTrainCarriageController({ current: { planeLaunchKey: 1 } }),
+    name: 'TrainCarriageScene (Luxury Mahogany/Velvet + Visibility Light + Persistent Mount Fuji World + 900ms Paper Plane)',
+    make: () =>
+      carriageMod.createTrainCarriageController({
+        current: { planeLaunchKey: 1, forumVisibility: 'private_visible' },
+      }),
   },
 ];
 
 for (const runner of sceneRunners) {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(46, 1179 / 2556, 0.1, 450);
+  const camera = new THREE.PerspectiveCamera(46, 1179 / 2556, 0.1, 600);
   const ctx = {
     scene,
     camera,
@@ -622,7 +688,13 @@ for (const runner of sceneRunners) {
     width: 1179,
     height: 2556,
     quality: 'high',
+    graphicsProfile: 'high',
+    profileConfig: HIGH_CFG,
     isDark: true,
+    mood: 'night',
+    dofFocus: 0,
+    cinematicBoost: 0,
+    gyroTilt: { x: 0.15, y: -0.1 },
   };
   const ctrl = runner.make();
   await ctrl.init(ctx);
@@ -632,14 +704,19 @@ for (const runner of sceneRunners) {
 
   runner.verifyCamera?.(camera);
 
-  // Switch to Day mode and verify smooth transition!
+  // Switch to Morning (Silver wheel + Morning HDRI) + ULTRA profile live!
   ctx.isDark = false;
+  ctx.mood = 'morning';
+  ctx.graphicsProfile = 'ultra';
+  ctx.quality = 'ultra';
+  ctx.profileConfig = ULTRA_CFG;
   ctrl.onThemeChange?.(false, ctx);
-  ctrl.update(0.05, 0.2, ctx);
+  ctrl.onGraphicsProfileChange?.('ultra', ctx);
+  ctrl.update(0.05, 0.25, ctx);
   renderer.render(scene, camera);
   gl.endFrameEXP();
 
-  // Exercise resize (portrait -> landscape -> portrait)
+  // Exercise responsive resize (portrait -> landscape)
   ctx.width = 2556;
   ctx.height = 1179;
   camera.aspect = 2556 / 1179;

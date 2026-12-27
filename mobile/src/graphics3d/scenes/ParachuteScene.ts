@@ -15,6 +15,7 @@ import {
   getConcreteNormalTexture,
   getConcreteRoughnessTexture,
   getPlatformConcreteTexture,
+  getSteamPuffTexture,
   getTicketPaperTexture,
   loadGlbAsset,
   type CinematicThamesWaterHandle,
@@ -29,14 +30,15 @@ export interface ParachuteSeqCallbacks {
   onSequenceComplete?: () => void;
 }
 
-const SEQ_DURATION = 3.85; // 3.85 seconds total (matches 3-4s requirement)
+const SEQ_DURATION = 3.65; // ~3.5s skippable post-server-confirmation sequence (Part 13.9)
 
 /**
- * Phase 4+: Complete 3D Parachutist Booking Confirmation Sequence.
- * Uses Blender-authored rigged `parachutist.glb` (Jump -> Deploy -> Descend -> Land clips
- * with 10-cell canopy + 12 skinned suspension lines anchored to harness) and `london_eye_capsule.glb`,
- * enhanced with warm golden lighting, skin SSS, Fresnel capsule glass, cinematic Thames reflections,
- * dynamic landing contact shadow, and subtle aerodynamic canopy breathing during descent.
+ * Upgraded 3D Parachutist Booking Confirmation Sequence (Part 13.9):
+ * 0.0-0.6s: Capsule glass door slides open + shimmering wind streak particles.
+ * 0.6-1.4s: Rigged `parachutist.glb` jumps + canopy unfurls with aerodynamic lift.
+ * 1.4-2.8s: Follow camera descends smoothly past clouds & skyline with selective cinematic DoF.
+ * 2.8-3.65s: Natural touchdown + expanding dust puff ring + canopy settle + folding ticket glides to Wallet!
+ * CRITICAL: Only triggered after real backend booking/payment confirmation.
  */
 export function createParachuteSequenceController(
   callbacks: ParachuteSeqCallbacks
@@ -51,6 +53,8 @@ export function createParachuteSequenceController(
   let ticketGroup: THREE.Group | null = null;
   let ticketUpperHalf: THREE.Mesh | null = null;
   let thamesWater: CinematicThamesWaterHandle | null = null;
+  let windPoints: THREE.Points | null = null;
+  const dustPuffs: { sprite: THREE.Sprite; dirX: number; dirZ: number }[] = [];
   const capsuleFresnelHandles: FresnelUniformHandle[] = [];
   const capsuleInteriorMats: THREE.MeshStandardMaterial[] = [];
 
@@ -76,17 +80,15 @@ export function createParachuteSequenceController(
 
   return {
     async init(ctx: Scene3DContext) {
-      const { scene, camera, renderer, isDark, quality } = ctx;
-      lightRig = createDayNightRig(scene, renderer, isDark, quality !== 'low', 180);
+      const { scene, camera, renderer, isDark, profileConfig } = ctx;
+      lightRig = createDayNightRig(scene, renderer, isDark, profileConfig.enableRealtimeShadows, 190, profileConfig);
 
       rootGroup = new THREE.Group();
       scene.add(rootGroup);
 
       const cornerAo = getBakedCornerAoTexture();
 
-      // =====================================================================
-      // 1. CINEMATIC THAMES RIVER & SOUTH BANK LANDING PLAZA BELOW
-      // =====================================================================
+      // 1. Thames River & Grounded South Bank Landing Plaza
       thamesWater = createCinematicThamesWater({
         width: 220,
         depth: 140,
@@ -105,15 +107,14 @@ export function createParachuteSequenceController(
         roughnessMap: getConcreteRoughnessTexture(6, 6),
         aoMap: cornerAo,
         aoMapIntensity: 0.45,
-        color: isDark ? 0x64748b : 0xddd4c6,
-        roughness: 0.8,
+        color: isDark ? 0x475569 : 0xddd4c6,
+        roughness: 0.82,
       });
       const plaza = new THREE.Mesh(ensureUv2(new THREE.CylinderGeometry(8.5, 9.2, 0.8, 36)), plazaMat);
       plaza.position.set(0, -0.4, 0);
       plaza.receiveShadow = true;
       rootGroup.add(plaza);
 
-      // Decorative champagne-gold compass landing emblem on plaza floor
       const brassMat = new THREE.MeshStandardMaterial({
         color: 0xe2ad42,
         roughness: 0.24,
@@ -125,12 +126,67 @@ export function createParachuteSequenceController(
       padRing.position.set(0, 0.02, 0);
       rootGroup.add(padRing);
 
-      // Soft contact shadow on landing plaza that intensifies as the parachutist approaches ground
-      landingShadow = createContactShadowMesh(2.4, 2.4, 0.0);
+      landingShadow = createContactShadowMesh(2.6, 2.6, 0.0);
       landingShadow.position.set(0, 0.025, 0);
       rootGroup.add(landingShadow);
 
-      // Surrounding golden-lit London skyline silhouettes framing the aerial drop
+      // Touchdown Dust Puff Ring (expands cleanly on landing at 2.8s!)
+      dustPuffs.length = 0;
+      const dustTex = getSteamPuffTexture();
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: dustTex,
+            color: isDark ? 0xd6c7ad : 0xf1e7d6,
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+          })
+        );
+        sp.scale.set(0.6, 0.6, 1);
+        sp.position.set(0, 0.25, 0);
+        sp.visible = false;
+        rootGroup.add(sp);
+        dustPuffs.push({ sprite: sp, dirX: Math.cos(ang), dirZ: Math.sin(ang) });
+      }
+
+      // Wind-streak particles swirling around capsule jump & descent
+      const windCount = 48;
+      const windPos = new Float32Array(windCount * 3);
+      for (let i = 0; i < windCount; i++) {
+        windPos[i * 3] = (Math.random() - 0.5) * 10;
+        windPos[i * 3 + 1] = Math.random() * 24;
+        windPos[i * 3 + 2] = (Math.random() - 0.5) * 8;
+      }
+      const windGeo = new THREE.BufferGeometry();
+      windGeo.setAttribute('position', new THREE.BufferAttribute(windPos, 3));
+      windPoints = new THREE.Points(
+        windGeo,
+        new THREE.PointsMaterial({ color: 0xe0f2fe, size: 0.14, transparent: true, opacity: 0.42, depthWrite: false })
+      );
+      rootGroup.add(windPoints);
+
+      // Passing mid-air clouds
+      const cloudMat = new THREE.MeshStandardMaterial({
+        color: isDark ? 0x1e2b4d : 0xffffff,
+        roughness: 0.95,
+        transparent: true,
+        opacity: isDark ? 0.35 : 0.78,
+      });
+      const puffGeo = new THREE.IcosahedronGeometry(1.4, 1);
+      for (const [cx, cy, cz] of [
+        [-7, 13.5, -5],
+        [7.5, 9.5, -4],
+        [-5.5, 5.5, -7],
+      ]) {
+        const cl = new THREE.Mesh(puffGeo, cloudMat);
+        cl.position.set(cx, cy, cz);
+        cl.scale.set(2.4, 0.8, 1.5);
+        rootGroup.add(cl);
+      }
+
+      // Surrounding London Skyline
       const facadeMat = new THREE.MeshStandardMaterial({
         map: getBuildingFacadeTexture(isDark, 2, 4),
         normalMap: getBuildingNormalTexture(2, 4),
@@ -155,9 +211,7 @@ export function createParachuteSequenceController(
       }
       rootGroup.add(cityInst);
 
-      // =====================================================================
-      // 2. LAUNCH FERRIS WHEEL CAPSULE HIGH AT y = 21m WITH SLIDING FRESNEL GLASS DOOR
-      // =====================================================================
+      // 2. Launch Capsule at y = 21m + Sliding Fresnel Door
       const [capsuleAsset, paraAsset] = await Promise.all([
         loadGlbAsset('london_eye_capsule'),
         loadGlbAsset('parachutist'),
@@ -168,13 +222,7 @@ export function createParachuteSequenceController(
       const { root: launchPod } = cloneGlbInstance(capsuleAsset, {
         cloneMaterials: true,
         onMaterial: (mat, meshName) =>
-          enhanceLondonEyeCapsuleMaterial(
-            mat,
-            meshName,
-            isDark,
-            capsuleFresnelHandles,
-            capsuleInteriorMats
-          ),
+          enhanceLondonEyeCapsuleMaterial(mat, meshName, isDark, capsuleFresnelHandles, capsuleInteriorMats),
       });
       launchPod.position.set(-1.4, 21.0, -0.5);
       launchPod.scale.setScalar(1.9);
@@ -198,11 +246,9 @@ export function createParachuteSequenceController(
       podDoorMesh.position.set(-1.4, 20.9, 0.82);
       rootGroup.add(podDoorMesh);
 
-      // =====================================================================
-      // 3. BLENDER-AUTHORED RIGGED 3D PARACHUTIST WITH CANOPY, 12 LINES & SKIN SSS
-      // =====================================================================
+      // 3. Blender-authored Rigged Parachutist with Canopy, Suspension Lines & Skin SSS
       const inst = cloneGlbInstance(paraAsset, {
-        castShadow: renderer.shadowMap.enabled,
+        castShadow: profileConfig.enableRealtimeShadows && renderer.shadowMap.enabled,
         receiveShadow: false,
         cloneMaterials: true,
         onMaterial: (mat, meshName) => enhanceGlbCharacterMaterial(mat, meshName, { isDark }),
@@ -214,9 +260,7 @@ export function createParachuteSequenceController(
       jumperRoot.scale.setScalar(1.05);
       rootGroup.add(jumperRoot);
 
-      // =====================================================================
-      // 4. 3D FOLDING CONFIRMATION SHEET / BOARDING TICKET (Revealed on Landing!)
-      // =====================================================================
+      // 4. Folding Confirmation Ticket Sheet
       ticketGroup = new THREE.Group();
       ticketGroup.visible = false;
       const paperMat = new THREE.MeshStandardMaterial({
@@ -228,12 +272,10 @@ export function createParachuteSequenceController(
       const lowerHalf = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.65), paperMat);
       lowerHalf.position.set(0, -0.325, 0);
       ticketGroup.add(lowerHalf);
-
       const upperGeo = new THREE.PlaneGeometry(1.9, 0.65);
       upperGeo.translate(0, 0.325, 0);
       ticketUpperHalf = new THREE.Mesh(upperGeo, paperMat);
       ticketGroup.add(ticketUpperHalf);
-
       ticketGroup.position.set(0, 1.35, 1.6);
       rootGroup.add(ticketGroup);
 
@@ -243,147 +285,134 @@ export function createParachuteSequenceController(
 
     update(dt: number, elapsed: number, ctx: Scene3DContext) {
       const nightMix = lightRig ? lightRig.tick(dt, ctx.renderer) : ctx.isDark ? 1 : 0;
+      ctx.mood = lightRig ? lightRig.getMood() : ctx.isDark ? 'night' : 'morning';
       thamesWater?.update(elapsed, nightMix, -1.4, -0.5);
       if (finished) return;
 
       seqTime += dt;
       mixer?.update(dt);
 
-      // Stage 1: 0.00 - 0.52s — Capsule door slides open & Parachutist leaps out!
-      if (seqTime < 0.52) {
+      // Cinematic DoF & filmic boost during descent & landing
+      ctx.cinematicBoost = 0.65;
+      ctx.dofFocus = seqTime > 1.2 ? 0.45 : 0.25;
+
+      // Animate rushing upward wind streaks past falling parachutist
+      if (windPoints) {
+        const pAttr = windPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const arr = pAttr.array as Float32Array;
+        for (let i = 1; i < arr.length; i += 3) {
+          arr[i] += dt * (seqTime < 2.8 ? 9.5 : 1.5);
+          if (arr[i] > 24) arr[i] = 0.2;
+        }
+        pAttr.needsUpdate = true;
+      }
+
+      // 0.0-0.6s: Capsule Door Slides Open
+      if (podDoorMesh) {
+        const doorT = THREE.MathUtils.clamp(seqTime / 0.55, 0, 1);
+        podDoorMesh.position.x = -1.4 + THREE.MathUtils.smoothstep(doorT, 0, 1) * 1.45;
+      }
+
+      if (seqTime < 0.6) {
         if (currentStage !== 'jump') {
           currentStage = 'jump';
-          playClip('Jump', 0.05, false);
-          if (emittedUiPhase !== 'jump') {
-            emittedUiPhase = 'jump';
-            callbacks.onPhaseChange?.('jump');
-          }
+          playClip('Jump', 0.08, false);
         }
-        const t = Math.min(1, seqTime / 0.52);
-        const ease = 1 - Math.pow(1 - t, 3);
-        if (podDoorMesh) {
-          podDoorMesh.position.x = -1.4 - ease * 1.35;
+        if (emittedUiPhase !== 'jump') {
+          emittedUiPhase = 'jump';
+          callbacks.onPhaseChange?.('jump');
         }
-        if (jumperRoot) {
-          jumperRoot.position.set(
-            THREE.MathUtils.lerp(-1.1, 0.0, ease),
-            THREE.MathUtils.lerp(20.2, 17.6, t * t),
-            THREE.MathUtils.lerp(0.2, 1.2, ease)
-          );
-          jumperRoot.rotation.y = THREE.MathUtils.lerp(0.2, 0.0, ease);
-        }
-        camPos.set(2.2 + ease * 1.4, THREE.MathUtils.lerp(21.2, 18.8, ease), 6.2 + ease * 1.8);
-        camLook.set(jumperRoot ? jumperRoot.position.x : 0, jumperRoot ? jumperRoot.position.y + 0.8 : 19, 0.4);
-      }
-      // Stage 2: 0.52 - 1.18s — Parachute Canopy Deploys & Blossoms Overhead!
-      else if (seqTime < 1.18) {
+      } else if (seqTime < 1.4) {
         if (currentStage !== 'deploy') {
           currentStage = 'deploy';
-          playClip('Deploy', 0.1, false);
-          if (emittedUiPhase !== 'descend') {
-            emittedUiPhase = 'descend';
-            callbacks.onPhaseChange?.('descend');
-          }
+          playClip('Deploy', 0.12, false);
         }
-        const t = (seqTime - 0.52) / 0.66;
-        const y = THREE.MathUtils.lerp(17.6, 11.4, t);
-        if (jumperRoot) {
-          jumperRoot.position.set(Math.sin(t * Math.PI) * 0.65, y, THREE.MathUtils.lerp(1.2, 0.6, t));
-          // Subtle aerodynamic canopy inflation pulse
-          const billow = 1.0 + Math.sin(t * Math.PI) * 0.04;
-          jumperRoot.scale.set(1.05 * billow, 1.05, 1.05 * billow);
+        if (emittedUiPhase !== 'descend') {
+          emittedUiPhase = 'descend';
+          callbacks.onPhaseChange?.('descend');
         }
-        camPos.set(3.4 - t * 0.8, y + 2.2, 8.4 + t * 1.4);
-        camLook.set(0, y + 1.5, 0.2);
-      }
-      // Stage 3: 1.18 - 2.55s — Smooth Gliding Descent Over London & River!
-      else if (seqTime < 2.55) {
+      } else if (seqTime < 2.8) {
         if (currentStage !== 'descend') {
           currentStage = 'descend';
-          playClip('Descend', 0.18, true);
+          playClip('Descend', 0.14, true);
         }
-        const t = (seqTime - 1.18) / 1.37;
-        const easeOut = 1 - Math.pow(1 - t, 1.35);
-        const y = THREE.MathUtils.lerp(11.4, 0.0, easeOut);
-        const swayX = Math.sin(t * Math.PI * 2.1) * (1.25 * (1 - t * 0.75));
-        if (jumperRoot) {
-          jumperRoot.position.set(swayX, y, THREE.MathUtils.lerp(0.6, 0.0, t));
-          jumperRoot.rotation.z = -Math.cos(t * Math.PI * 2.1) * 0.09 * (1 - t);
-          // Natural wind canopy breathing oscillation
-          const windPulse = 1.0 + Math.sin(elapsed * 5.2) * 0.018;
-          jumperRoot.scale.set(1.05 * windPulse, 1.05, 1.05 * windPulse);
-        }
-        if (landingShadow) {
-          const proximity = clampProximity(y);
-          landingShadow.position.x = swayX;
-          landingShadow.scale.setScalar(0.55 + proximity * 0.7);
-          (landingShadow.material as THREE.MeshBasicMaterial).opacity = proximity * 0.56;
-        }
-        camPos.set(
-          swayX * 0.5 + 2.1 * (1 - t * 0.55),
-          Math.max(2.1, y + 2.6 - t * 0.7),
-          THREE.MathUtils.lerp(9.8, 5.8, t)
-        );
-        camLook.set(swayX * 0.4, Math.max(1.2, y + 1.4), 0);
-      }
-      // Stage 4: 2.55 - 3.85s — Natural Touchdown, Booking Sheet Unfolds, Folds Into Wallet Ticket!
-      else {
+      } else {
         if (currentStage !== 'land') {
           currentStage = 'land';
           playClip('Land', 0.12, false);
-          if (emittedUiPhase !== 'landed') {
-            emittedUiPhase = 'landed';
-            callbacks.onPhaseChange?.('landed');
-          }
         }
-        const t = Math.min(1, (seqTime - 2.55) / 1.3);
-        if (jumperRoot) {
-          jumperRoot.position.set(0, 0, 0);
-          jumperRoot.rotation.z = 0;
-          jumperRoot.scale.setScalar(1.05);
-        }
-        if (landingShadow) {
-          landingShadow.position.set(0, 0.025, 0);
-          landingShadow.scale.setScalar(1.1);
-          (landingShadow.material as THREE.MeshBasicMaterial).opacity = 0.58;
-        }
-
-        if (ticketGroup && ticketUpperHalf) {
-          ticketGroup.visible = true;
-          if (t < 0.45) {
-            const p = t / 0.45;
-            const s = THREE.MathUtils.lerp(0.15, 1.05, 1 - Math.pow(1 - p, 3));
-            ticketGroup.scale.setScalar(s);
-            ticketGroup.position.set(0, THREE.MathUtils.lerp(0.9, 1.48, p), 1.9);
-            ticketGroup.rotation.set(0, 0, 0);
-            ticketUpperHalf.rotation.x = 0;
-          } else if (t < 0.75) {
-            if (emittedUiPhase !== 'wallet') {
-              emittedUiPhase = 'wallet';
-              callbacks.onPhaseChange?.('wallet');
-            }
-            const p = (t - 0.45) / 0.3;
-            ticketUpperHalf.rotation.x = p * Math.PI * 0.96;
-            ticketGroup.rotation.y = p * 0.28;
-          } else {
-            const p = (t - 0.75) / 0.25;
-            ticketUpperHalf.rotation.x = Math.PI * 0.96;
-            ticketGroup.position.set(p * 1.4, 1.48 - p * 3.1, 1.9 + p * 1.5);
-            ticketGroup.scale.setScalar(THREE.MathUtils.lerp(1.05, 0.28, p));
-          }
-        }
-
-        camPos.set(0.7 * (1 - t * 0.4), 1.95, 5.4 - t * 0.5);
-        camLook.set(0, 1.35, 0.5);
-
-        if (seqTime >= SEQ_DURATION && !finished) {
-          finished = true;
-          callbacks.onSequenceComplete?.();
+        if (seqTime < 3.25 && emittedUiPhase !== 'landed') {
+          emittedUiPhase = 'landed';
+          callbacks.onPhaseChange?.('landed');
+        } else if (seqTime >= 3.25 && emittedUiPhase !== 'wallet') {
+          emittedUiPhase = 'wallet';
+          callbacks.onPhaseChange?.('wallet');
         }
       }
 
-      ctx.camera.position.lerp(camPos, Math.min(1, dt * 10));
-      ctx.camera.lookAt(camLook);
+      // Parachutist descent trajectory & aerodynamic sway
+      if (jumperRoot) {
+        const dropT = THREE.MathUtils.clamp((seqTime - 0.35) / 2.45, 0, 1);
+        const easedDrop = 1 - Math.pow(1 - dropT, 2.25);
+        const y = THREE.MathUtils.lerp(20.1, 0.02, easedDrop);
+        const swayAmp = Math.sin(dropT * Math.PI) * 1.15;
+        const x = THREE.MathUtils.lerp(-1.1, 0.0, dropT) + Math.sin(elapsed * 2.9) * swayAmp;
+        const z = THREE.MathUtils.lerp(0.2, 0.0, dropT) + Math.cos(elapsed * 2.2) * (swayAmp * 0.35);
+
+        jumperRoot.position.set(x, y, z);
+        jumperRoot.rotation.z = dropT < 0.96 ? Math.cos(elapsed * 2.9) * 0.13 : 0;
+        jumperRoot.rotation.y = Math.sin(elapsed * 1.4) * 0.14 * (1 - dropT);
+
+        // Landing dust puff burst at t = 2.8s!
+        if (seqTime >= 2.75) {
+          const dustT = THREE.MathUtils.clamp((seqTime - 2.75) / 0.72, 0, 1);
+          for (const dp of dustPuffs) {
+            dp.sprite.visible = dustT < 0.98;
+            dp.sprite.position.set(dp.dirX * (0.4 + dustT * 2.4), 0.25 + dustT * 0.65, dp.dirZ * (0.4 + dustT * 2.4));
+            const sc = 0.7 + dustT * 1.4;
+            dp.sprite.scale.set(sc, sc, 1);
+            (dp.sprite.material as THREE.SpriteMaterial).opacity = Math.sin(dustT * Math.PI) * 0.65;
+          }
+        }
+
+        if (landingShadow) {
+          landingShadow.position.x = x;
+          landingShadow.position.z = z;
+          const proximity = THREE.MathUtils.clamp(1 - y / 12, 0, 1);
+          (landingShadow.material as THREE.MeshBasicMaterial).opacity = proximity * 0.62;
+          const sScale = THREE.MathUtils.lerp(2.2, 0.92, proximity);
+          landingShadow.scale.set(sScale, sScale, 1);
+        }
+
+        const targetX = x + THREE.MathUtils.lerp(3.2, 0.25, easedDrop);
+        const targetY = y + THREE.MathUtils.lerp(1.4, 2.0, easedDrop);
+        const targetZ = z + THREE.MathUtils.lerp(6.4, 5.2, easedDrop);
+        camPos.lerp(new THREE.Vector3(targetX, targetY, targetZ), Math.min(1, dt * 6.5));
+        camLook.lerp(new THREE.Vector3(x, y + 1.15, z), Math.min(1, dt * 7.5));
+        ctx.camera.position.copy(camPos);
+        ctx.camera.lookAt(camLook);
+      }
+
+      // Confirmation Ticket folds & glides cleanly into Wallet!
+      if (ticketGroup && ticketUpperHalf && seqTime >= 2.85) {
+        ticketGroup.visible = true;
+        const foldT = THREE.MathUtils.clamp((seqTime - 2.85) / 0.45, 0, 1);
+        ticketUpperHalf.rotation.x = THREE.MathUtils.smoothstep(foldT, 0, 1) * (Math.PI * 0.92);
+        if (seqTime >= 3.25) {
+          const slideT = THREE.MathUtils.clamp((seqTime - 3.25) / 0.40, 0, 1);
+          ticketGroup.position.set(
+            THREE.MathUtils.lerp(0, 1.4, slideT),
+            THREE.MathUtils.lerp(1.35, -1.8, slideT),
+            THREE.MathUtils.lerp(1.6, 3.6, slideT)
+          );
+          ticketGroup.scale.setScalar(THREE.MathUtils.lerp(1, 0.35, slideT));
+        }
+      }
+
+      if (seqTime >= SEQ_DURATION) {
+        finished = true;
+        callbacks.onSequenceComplete?.();
+      }
     },
 
     onThemeChange(isDark: boolean, ctx: Scene3DContext) {
@@ -393,14 +422,9 @@ export function createParachuteSequenceController(
     dispose() {
       lightRig?.dispose();
       if (rootGroup) disposeObject3D(rootGroup);
-      mixer?.stopAllAction();
-      mixer = null;
       capsuleFresnelHandles.length = 0;
       capsuleInteriorMats.length = 0;
+      dustPuffs.length = 0;
     },
   };
-}
-
-function clampProximity(altitudeY: number): number {
-  return Math.max(0, Math.min(1, 1 - altitudeY / 10));
 }

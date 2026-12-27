@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Animated, Easing, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { SpatialAudio } from '../../audio/spatialAudio';
 import { Scene3DViewport } from '../../graphics3d';
 import {
   createTicketCounterController,
@@ -14,10 +16,8 @@ interface HeaderProps {
 }
 
 /**
- * Phase 5: 3D Grand Station Railway Ticket Office & Rigged Attendant.
- * Renders the walnut & marble counter, brass fittings, ticket bundles, ticking station clock,
- * and Blender-authored rigged attendant who physically reaches, tears, and hands over a ticket
- * whenever a club bunch is selected (skippable at any moment).
+ * Grand Station Railway Ticket Office & Expressive Rigged Attendant (Part 14).
+ * Syncs paper-tear & rubber-stamp haptics + optional spatial audio with the 3D attendant sequence.
  */
 export const TicketCounterHeader: React.FC<HeaderProps> = ({
   isDark,
@@ -42,6 +42,16 @@ export const TicketCounterHeader: React.FC<HeaderProps> = ({
     sceneStateRef.current.tearSeqId += 1;
     sceneStateRef.current.accentHex = tearingColor || '#0EA5E9';
 
+    // Synced tactile & optional mechanical audio cues (tear at 0.25s, stamp at 0.56s)
+    const tTear = setTimeout(() => {
+      SpatialAudio.playTicketTear();
+      if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }, 240);
+    const tStamp = setTimeout(() => {
+      SpatialAudio.playRubberStamp();
+      if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }, 560);
+
     handProgress.setValue(0);
     Animated.sequence([
       Animated.delay(420),
@@ -52,6 +62,11 @@ export const TicketCounterHeader: React.FC<HeaderProps> = ({
         useNativeDriver: true,
       }),
     ]).start();
+
+    return () => {
+      clearTimeout(tTear);
+      clearTimeout(tStamp);
+    };
   }, [tearingClubName, tearingColor, handProgress]);
 
   const controllerFactory = useCallback(
