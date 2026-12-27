@@ -159,7 +159,11 @@ export const TrainChatModal: React.FC<Props> = ({ forumId, clubMembers, onClose 
   return (
     <Modal visible={Boolean(forumId)} animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <TrainCarriageBackdrop isDark={theme.isDark} planeLaunchKey={planeTick} />
+        <TrainCarriageBackdrop
+          isDark={theme.isDark}
+          planeLaunchKey={planeTick}
+          forumVisibility={(forum?.visibility as any) || 'public'}
+        />
 
         {/* Train Carriage Header */}
         <View style={[styles.header, { backgroundColor: theme.isDark ? 'rgba(11,17,32,0.92)' : 'rgba(92,58,33,0.92)' }]}>

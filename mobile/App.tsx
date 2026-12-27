@@ -12,8 +12,11 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, formatCollegeTime } from './src/api/client';
-import { preloadCoreModels } from './src/graphics3d';
+import { SpatialAudio } from './src/audio/spatialAudio';
+import { LiquidGlassCard } from './src/components/LiquidGlass';
+import { preloadCoreModels, preloadCorePmrems } from './src/graphics3d';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { GraphicsSettingsProvider, useGraphicsSettings } from './src/context/GraphicsSettingsContext';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
@@ -34,6 +37,7 @@ type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'chats' | 'profile';
 const MainShell: React.FC = () => {
   const { theme } = useTheme();
   const { user, loading } = useAuth();
+  const { soundEnabled, lowFpsAdvisory, setProfile, dismissAdvisory } = useGraphicsSettings();
 
   const [activeTab, setActiveTab] = useState<MainTab>('events');
   const [clubFilter, setClubFilter] = useState<{ id: string; name: string } | null>(null);
@@ -49,7 +53,12 @@ const MainShell: React.FC = () => {
 
   useEffect(() => {
     preloadCoreModels(['london_eye_capsule', 'attendant', 'train_locomotive', 'passenger', 'parachutist']);
+    preloadCorePmrems();
   }, []);
+
+  useEffect(() => {
+    SpatialAudio.setEnabled(soundEnabled);
+  }, [soundEnabled]);
 
   const openNotifications = async () => {
     setShowNotifs(true);
@@ -136,9 +145,37 @@ const MainShell: React.FC = () => {
         {activeTab === 'profile' && <ProfileScreen />}
       </View>
 
-      {/* Floating Scenic Travel Bottom Tab Bar (centered on mobile & desktop) */}
+      {/* Honest ULTRA Thermal / Low-FPS Advisory Banner (offers HIGH without silently downgrading!) */}
+      {lowFpsAdvisory && (
+        <View style={styles.advisoryWrap} pointerEvents="box-none">
+          <LiquidGlassCard isDark={theme.isDark} radius={18} accentBorder="#F59E0B" contentStyle={styles.advisoryInner}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.text, fontWeight: '900', fontSize: 12 }}>
+                ULTRA running at ~{lowFpsAdvisory.avgFps} FPS
+              </Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>
+                Switch to HIGH for smoother frame rate & lower heat?
+              </Text>
+            </View>
+            <TouchableOpacity onPress={() => setProfile('high')} style={styles.advisoryBtn}>
+              <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 11 }}>Use HIGH</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={dismissAdvisory} style={{ padding: 4 }}>
+              <Ionicons name="close" size={16} color={theme.textMuted} />
+            </TouchableOpacity>
+          </LiquidGlassCard>
+        </View>
+      )}
+
+      {/* Floating Apple Liquid Glass Bottom Tab Bar */}
       <View style={styles.tabBarOuter} pointerEvents="box-none">
-        <View style={[styles.tabBar, { backgroundColor: theme.tabBar, borderColor: theme.border }]}>
+        <LiquidGlassCard
+          isDark={theme.isDark}
+          radius={26}
+          intensity={50}
+          style={styles.tabBarShell}
+          contentStyle={styles.tabBar}
+        >
           {tabs.map((t) => {
             const active = activeTab === t.key;
             return (
@@ -161,7 +198,7 @@ const MainShell: React.FC = () => {
               </TouchableOpacity>
             );
           })}
-        </View>
+        </LiquidGlassCard>
       </View>
 
       {/* Shared Modals */}
@@ -255,15 +292,39 @@ const MainShell: React.FC = () => {
 export default function App() {
   return (
     <ThemeProvider>
-      <AuthProvider>
-        <MainShell />
-      </AuthProvider>
+      <GraphicsSettingsProvider>
+        <AuthProvider>
+          <MainShell />
+        </AuthProvider>
+      </GraphicsSettingsProvider>
     </ThemeProvider>
   );
 }
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  advisoryWrap: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    bottom: Platform.OS === 'ios' ? 92 : 84,
+    maxWidth: 540,
+    alignSelf: 'center',
+    zIndex: 60,
+  },
+  advisoryInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  advisoryBtn: {
+    backgroundColor: '#F59E0B',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
   tabBarOuter: {
     position: 'absolute',
     left: 10,
@@ -271,21 +332,17 @@ const styles = StyleSheet.create({
     bottom: Platform.OS === 'ios' ? 18 : 12,
     alignItems: 'center',
   },
-  tabBar: {
+  tabBarShell: {
     width: '100%',
     maxWidth: 560,
+  },
+  tabBar: {
+    width: '100%',
     height: 62,
-    borderRadius: 24,
-    borderWidth: 1.4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
     paddingHorizontal: 4,
-    shadowColor: '#020617',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.28,
-    shadowRadius: 22,
-    elevation: 14,
   },
   tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 2 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.74)', justifyContent: 'flex-end' },

@@ -12,12 +12,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../api/client';
+import { LiquidGlassCard } from '../components/LiquidGlass';
 import { useAuth } from '../context/AuthContext';
+import { useGraphicsSettings } from '../context/GraphicsSettingsContext';
 import { useTheme } from '../theme/ThemeContext';
 
 /**
- * Section 9: LinkedIn-style Profile (photo/avatar, headline, bio, skills, certifications,
- * experience, internships, verified club roles, and verified event participation) + Settings.
+ * Luggage-Tag Travel Profile + Global 3D Graphics Settings (HIGH / ULTRA) & Preferences.
  */
 export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?: () => void }> = ({
   viewUserId,
@@ -25,6 +26,16 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
 }) => {
   const { theme, toggleTheme } = useTheme();
   const { user, logout } = useAuth();
+  const {
+    profile: gfxProfile,
+    shadowSoftness,
+    gyroEnabled,
+    soundEnabled,
+    setProfile: setGfxProfile,
+    setShadowSoftness,
+    setGyroEnabled,
+    setSoundEnabled,
+  } = useGraphicsSettings();
   const isSelf = !viewUserId || viewUserId === user?.id;
 
   const [profile, setProfile] = useState<any>(null);
@@ -256,9 +267,123 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
         ))}
       </View>
 
+      {/* Global 3D Graphics Engine & Appearance Settings (HIGH / ULTRA + Independent PCF + Gyro + Spatial Audio) */}
+      {isSelf && (
+        <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 12 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View>
+              <Text style={{ fontSize: 10, fontWeight: '900', color: theme.accent, letterSpacing: 1.2 }}>
+                APPEARANCE & 3D ENGINE
+              </Text>
+              <Text style={[styles.secHead, { color: theme.text, marginBottom: 0 }]}>Graphics Quality</Text>
+            </View>
+            <TouchableOpacity onPress={toggleTheme} style={[styles.pillBtn, { backgroundColor: theme.primarySoft }]}>
+              <Ionicons name={theme.isDark ? 'moon' : 'sunny'} size={15} color={theme.accent} />
+              <Text style={{ color: theme.text, fontWeight: '800', fontSize: 11.5 }}>
+                {theme.isDark ? 'Night Gold' : 'Morning Silver'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Two Interactive HIGH / ULTRA Selection Cards with Clear Active State (Part 6) */}
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            {[
+              {
+                key: 'high' as const,
+                title: 'HIGH',
+                subtitle: '1024px PCF · Balanced Reflections · 60 FPS Target',
+                icon: 'speedometer-outline' as const,
+                accent: '#0EA5E9',
+              },
+              {
+                key: 'ultra' as const,
+                title: 'ULTRA',
+                subtitle: '2048px Soft PCF · Max Reflections · Full Post-FX',
+                icon: 'sparkles' as const,
+                accent: '#F59E0B',
+              },
+            ].map((opt) => {
+              const active = gfxProfile === opt.key;
+              return (
+                <TouchableOpacity
+                  key={opt.key}
+                  onPress={() => setGfxProfile(opt.key)}
+                  activeOpacity={0.86}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Select ${opt.title} 3D graphics quality`}
+                  style={[
+                    styles.gfxCard,
+                    {
+                      backgroundColor: active
+                        ? theme.isDark
+                          ? 'rgba(245, 158, 11, 0.16)'
+                          : 'rgba(2, 132, 199, 0.12)'
+                        : theme.bgElevated,
+                      borderColor: active ? opt.accent : theme.border,
+                      borderWidth: active ? 2 : 1,
+                    },
+                  ]}
+                >
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Ionicons name={opt.icon} size={18} color={active ? opt.accent : theme.textMuted} />
+                    {active && (
+                      <View style={{ backgroundColor: opt.accent, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                        <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 9 }}>ACTIVE</Text>
+                      </View>
+                    )}
+                  </View>
+                  <Text style={{ fontSize: 16, fontWeight: '900', color: theme.text, marginTop: 6 }}>{opt.title}</Text>
+                  <Text style={{ fontSize: 10.5, color: theme.textMuted, marginTop: 2, lineHeight: 14 }}>
+                    {opt.subtitle}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* Independent Shadow Softness (PCF Filter Radius) */}
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700' }}>PCF Shadow Softness</Text>
+              <Text style={{ color: theme.textMuted, fontSize: 11 }}>Independent from shadow resolution</Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 6 }}>
+              {(['soft', 'crisp'] as const).map((mode) => (
+                <TouchableOpacity
+                  key={mode}
+                  onPress={() => setShadowSoftness(mode)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 999,
+                    backgroundColor: shadowSoftness === mode ? theme.primary : theme.bgElevated,
+                    borderWidth: 1,
+                    borderColor: shadowSoftness === mode ? theme.primary : theme.border,
+                  }}
+                >
+                  <Text style={{ color: shadowSoftness === mode ? '#FFF' : theme.text, fontSize: 11, fontWeight: '800' }}>
+                    {mode === 'soft' ? 'Soft PCF' : 'Crisp PCF'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+
+          <View style={styles.switchRow}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Gyroscope 3D Parallax (≤ 4°)</Text>
+            <Switch value={gyroEnabled} onValueChange={setGyroEnabled} />
+          </View>
+
+          <View style={styles.switchRow}>
+            <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>Spatial Station & Railway Audio (Optional)</Text>
+            <Switch value={soundEnabled} onValueChange={setSoundEnabled} />
+          </View>
+        </LiquidGlassCard>
+      )}
+
       {/* Notification & Reminder Settings + Logout (Self only) */}
       {isSelf && notifPrefs && (
-        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
+        <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 10 }}>
           <Text style={[styles.secHead, { color: theme.text }]}>Notification & Reminder Settings</Text>
           {[
             { k: 'email_critical_enabled', l: 'Email for critical alerts (payment, cancel, waitlist)' },
@@ -279,7 +404,7 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
             <Ionicons name="log-out-outline" size={18} color={theme.danger} />
             <Text style={{ color: theme.danger, fontWeight: '900' }}>Log Out of CampusLine</Text>
           </TouchableOpacity>
-        </View>
+        </LiquidGlassCard>
       )}
     </ScrollView>
   );
@@ -307,5 +432,6 @@ const styles = StyleSheet.create({
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13.5 },
   saveBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  gfxCard: { flex: 1, borderRadius: 18, padding: 12 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderRadius: 16, paddingVertical: 13 },
 });

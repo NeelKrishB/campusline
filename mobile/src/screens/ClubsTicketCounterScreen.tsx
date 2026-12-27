@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +12,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../api/client';
+import { SpatialAudio } from '../audio/spatialAudio';
+import { LiquidGlassCard, LiquidGlassPill, SplitFlapText } from '../components/LiquidGlass';
 import { PlatformTrainTopView } from '../components/art/PlatformTrainTopView';
 import { TicketCounterHeader } from '../components/art/TicketCounterArt';
 import { TrainCarriageBackdrop } from '../components/art/TrainCarriageArt';
@@ -162,105 +165,64 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
     const isFacCoord = (clubDetail?.my_role || activeClub.my_role) === 'faculty_coordinator';
 
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        {/* Club Top Header */}
-        <View style={[styles.clubHeader, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
-          <TouchableOpacity
-            onPress={() => {
-              if (insideTrainBoard) {
-                setInsideTrainBoard(false);
-              } else {
-                setActiveClub(null);
-                loadClubs();
-              }
-            }}
-            style={{ padding: 4 }}
-          >
-            <Ionicons name="arrow-back" size={22} color={theme.text} />
-          </TouchableOpacity>
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 10, fontWeight: '900', color: activeClub.accent_color, letterSpacing: 1.2 }}>
-              {insideTrainBoard ? 'INSIDE EXPRESS TRAIN · DEPARTURE BOARD' : 'TOP VIEW · STATION PLATFORM'}
-            </Text>
-            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }} numberOfLines={1}>
-              {activeClub.name}
-            </Text>
-          </View>
-          {isCoord && (
-            <TouchableOpacity
-              onPress={() => onOpenCreateEventForClub(activeClub.id)}
-              style={[styles.miniPill, { backgroundColor: '#059669' }]}
-            >
-              <Ionicons name="add" size={15} color="#FFF" />
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Event</Text>
-            </TouchableOpacity>
-          )}
-          {(clubDetail?.my_role || activeClub.my_role) && (
-            <TouchableOpacity
-              onPress={openManageModal}
-              style={[styles.miniPill, { backgroundColor: theme.primarySoft }]}
-            >
-              <Ionicons name="settings-outline" size={15} color={theme.primary} />
-              <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11 }}>Club</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-
+      <View style={{ flex: 1, backgroundColor: theme.bg, position: 'relative' }}>
         {!insideTrainBoard ? (
-          /* SECTION 12.4: TOP-DOWN PLATFORM & TRAIN */
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110, maxWidth: 640, width: '100%', alignSelf: 'center' }}>
+          /* FULL-SCREEN EDGE-TO-EDGE 40/60 RAILWAY PLATFORM & VINTAGE STEAM EXPRESS (Part 15) */
+          <View style={{ flex: 1 }}>
             <PlatformTrainTopView
               isDark={theme.isDark}
               clubName={activeClub.name}
               accentColor={activeClub.accent_color || '#0EA5E9'}
               forumCount={totalForumsCount}
               eventCount={clubEventCount}
-              onOpenForums={() => setInsideTrainBoard(true)}
+              clubMetaSummary={`${activeClub.member_count} members · ${clubDetail?.my_custom_title || clubDetail?.my_role || 'Visitor'}${activeClub.payments_disabled ? ' · Free Events' : ''}`}
+              onOpenForums={() => {
+                SpatialAudio.playSplitFlapClack();
+                setInsideTrainBoard(true);
+              }}
               onOpenEvents={() => onOpenClubEventsOnWheel({ id: activeClub.id, name: activeClub.name })}
             />
-
-            <View style={[styles.infoCard, { backgroundColor: theme.card, borderColor: theme.border, marginTop: 14 }]}>
-              <Text style={{ fontWeight: '900', color: theme.text, fontSize: 15 }}>About {activeClub.name}</Text>
-              <Text style={{ color: theme.textMuted, fontSize: 13, marginTop: 4, lineHeight: 19 }}>
-                {activeClub.description || activeClub.tagline}
-              </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-                <Text style={[styles.metaTag, { backgroundColor: theme.primarySoft, color: theme.primary }]}>
-                  {activeClub.member_count} members
-                </Text>
-                <Text style={[styles.metaTag, { backgroundColor: theme.primarySoft, color: theme.text }]}>
-                  Role: {clubDetail?.my_custom_title || clubDetail?.my_role || 'Visitor'}
-                </Text>
-                {activeClub.payments_disabled && (
-                  <Text style={[styles.metaTag, { backgroundColor: 'rgba(16,185,129,0.16)', color: '#059669' }]}>
-                    All Events Free (Payments Disabled)
-                  </Text>
-                )}
-              </View>
-            </View>
-          </ScrollView>
+          </View>
         ) : (
-          /* SECTION 12.4: INSIDE THE 3D TRAIN -> STATION DEPARTURE BOARD FOR FORUMS */
+          /* INSIDE THE LUXURY 3D CARRIAGE -> ANIMATED SPLIT-FLAP FORUM DEPARTURE BOARD */
           <View style={{ flex: 1, position: 'relative' }}>
             <TrainCarriageBackdrop isDark={theme.isDark} paused={Boolean(openForumId)} />
-            <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 110, maxWidth: 640, width: '100%', alignSelf: 'center', gap: 14 }}>
-              <View style={[styles.departureBoard, { backgroundColor: 'rgba(11, 17, 32, 0.88)', borderColor: '#F59E0B' }]}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Ionicons name="train" size={20} color="#FBBF24" />
-                  <Text style={{ color: '#FDE68A', fontWeight: '900', letterSpacing: 1.5, fontSize: 13 }}>
-                    FORUM DEPARTURE BOARD
-                  </Text>
+            <ScrollView
+              contentContainerStyle={{
+                padding: 16,
+                paddingTop: Platform.OS === 'ios' ? 116 : 94,
+                paddingBottom: 110,
+                maxWidth: 640,
+                width: '100%',
+                alignSelf: 'center',
+                gap: 14,
+              }}
+            >
+              <LiquidGlassCard
+                isDark
+                radius={24}
+                accentBorder="rgba(245, 158, 11, 0.55)"
+                contentStyle={{ padding: 16 }}
+              >
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 8 }}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="train" size={16} color="#FBBF24" />
+                      <Text style={{ color: '#FDE68A', fontWeight: '900', letterSpacing: 1.2, fontSize: 10 }}>
+                        EXPRESS DEPARTURE BOARD
+                      </Text>
+                    </View>
+                    <SplitFlapText text={`${activeClub.name} FORUMS`} maxChars={18} size={11} />
+                  </View>
+                  {isCoord && (
+                    <TouchableOpacity
+                      onPress={() => setShowCreateForum(true)}
+                      style={{ backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10 }}
+                    >
+                      <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 11 }}>+ NEW</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
-                {isCoord && (
-                  <TouchableOpacity
-                    onPress={() => setShowCreateForum(true)}
-                    style={{ backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 }}
-                  >
-                    <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 11 }}>+ NEW FORUM</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
 
               {[
                 { key: 'public', label: 'PUBLIC FORUMS (ALL COLLEGE)', color: '#38BDF8' },
@@ -326,10 +288,77 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                   <Text style={{ color: '#0F172A', fontWeight: '900', fontSize: 12 }}>Join</Text>
                 </TouchableOpacity>
               </View>
-              </View>
+              </LiquidGlassCard>
             </ScrollView>
           </View>
         )}
+
+        {/* Floating Safe-Area Liquid Glass Top Bar (never crops the edge-to-edge 3D railway world!) */}
+        <View
+          pointerEvents="box-none"
+          style={{
+            position: 'absolute',
+            top: Platform.OS === 'ios' ? 54 : 32,
+            left: 12,
+            right: 12,
+            zIndex: 40,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            maxWidth: 680,
+            alignSelf: 'center',
+          }}
+        >
+          <LiquidGlassPill
+            isDark={theme.isDark}
+            onPress={() => {
+              if (insideTrainBoard) {
+                setInsideTrainBoard(false);
+              } else {
+                setActiveClub(null);
+                loadClubs();
+              }
+            }}
+            style={{ width: 40, height: 40, paddingHorizontal: 0, borderRadius: 20 }}
+            accessibilityLabel="Back"
+          >
+            <Ionicons name="arrow-back" size={20} color={theme.text} />
+          </LiquidGlassPill>
+
+          <LiquidGlassPill isDark={theme.isDark} style={{ flex: 1, justifyContent: 'flex-start', paddingHorizontal: 12, paddingVertical: 6 }}>
+            <View style={{ minWidth: 0, flex: 1 }}>
+              <Text style={{ fontSize: 9.5, fontWeight: '900', color: activeClub.accent_color || '#FBBF24', letterSpacing: 1.0 }} numberOfLines={1}>
+                {insideTrainBoard ? 'LUXURY CARRIAGE · DEPARTURE BOARD' : '40/60 STATION PLATFORM · 3D'}
+              </Text>
+              <Text style={{ fontSize: 15.5, fontWeight: '900', color: theme.text }} numberOfLines={1}>
+                {activeClub.name}
+              </Text>
+            </View>
+          </LiquidGlassPill>
+
+          {isCoord && (
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              active
+              activeColor="#059669"
+              onPress={() => onOpenCreateEventForClub(activeClub.id)}
+              style={{ paddingHorizontal: 10, paddingVertical: 7 }}
+            >
+              <Ionicons name="add" size={15} color="#FFF" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Event</Text>
+            </LiquidGlassPill>
+          )}
+          {(clubDetail?.my_role || activeClub.my_role) && (
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              onPress={openManageModal}
+              style={{ paddingHorizontal: 10, paddingVertical: 7 }}
+            >
+              <Ionicons name="settings-outline" size={15} color={theme.primary} />
+              <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11 }}>Club</Text>
+            </LiquidGlassPill>
+          )}
+        </View>
 
         {/* Section 12.5: Train Carriage Chat Modal */}
         <TrainChatModal

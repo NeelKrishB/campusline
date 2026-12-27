@@ -2,12 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, formatCollegeTime } from '../api/client';
+import { LiquidGlassCard } from '../components/LiquidGlass';
 import { useTheme } from '../theme/ThemeContext';
 
 /**
- * Section 9: Apple Calendar-style Campus Calendar with two views:
- * - College: all college events, registration deadlines, and host key dates.
- * - Personal: registered events by default, plus toggles to layer My Clubs & Bookmarked events.
+ * Liquid Glass Campus Calendar with College & Personal timetable views.
  */
 export const CalendarScreen: React.FC<{ onOpenEvent: (eventId: string) => void; refreshTick: number }> = ({
   onOpenEvent,
@@ -41,7 +40,7 @@ export const CalendarScreen: React.FC<{ onOpenEvent: (eventId: string) => void; 
     loadCalendar();
   }, [loadCalendar, refreshTick]);
 
-  // Build Apple Calendar-style 14-day horizontal ribbon + grouped day agenda
+  // Build Apple Calendar-style 16-day ribbon + grouped timetable agenda
   const days = useMemo(() => {
     const out: { key: string; weekday: string; dayNum: string; count: number }[] = [];
     const now = new Date();
@@ -71,12 +70,12 @@ export const CalendarScreen: React.FC<{ onOpenEvent: (eventId: string) => void; 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.container}>
       <Text style={{ fontSize: 11, fontWeight: '900', color: theme.accent, letterSpacing: 1.2 }}>
-        TIMEZONE · {data.college_timezone}
+        TIMETABLE · {data.college_timezone}
       </Text>
       <Text style={{ fontSize: 28, fontWeight: '900', color: theme.text, marginBottom: 14 }}>Calendar</Text>
 
-      {/* Apple Calendar Segmented Switch: College vs Personal */}
-      <View style={[styles.segmentWrap, { backgroundColor: theme.card, borderColor: theme.border }]}>
+      {/* Liquid Glass Segmented Switch: College vs Personal */}
+      <LiquidGlassCard isDark={theme.isDark} radius={18} style={{ marginBottom: 12 }} contentStyle={styles.segmentWrap}>
         {(['college', 'personal'] as const).map((v) => (
           <TouchableOpacity
             key={v}
@@ -88,7 +87,7 @@ export const CalendarScreen: React.FC<{ onOpenEvent: (eventId: string) => void; 
             </Text>
           </TouchableOpacity>
         ))}
-      </View>
+      </LiquidGlassCard>
 
       {/* Personal Layer Toggles */}
       {view === 'personal' && (

@@ -95,22 +95,63 @@ export const TeammatesModal: React.FC<Props> = ({ eventId, onClose, onViewProfil
               </Text>
 
               {data.my_team ? (
-                <View style={{ gap: 8, marginTop: 8 }}>
+                <View style={{ gap: 10, marginTop: 8 }}>
                   <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }}>
                     {data.my_team.name} ({data.my_team.current_size}/{data.my_team.desired_size}) · {data.my_team.status.toUpperCase()}
                   </Text>
+                  {/* Visual Glass Pod with Numbered Squad Seats (strictly driven by real backend team members!) */}
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    {data.my_team.members.map((m: any) => (
-                      <TouchableOpacity
-                        key={m.user_id}
-                        onPress={() => onViewProfile(m.user_id)}
-                        style={[styles.memberChip, { backgroundColor: theme.primarySoft }]}
-                      >
-                        <Text style={{ fontWeight: '800', color: theme.text, fontSize: 12 }}>
-                          {m.name} {m.is_leader ? '★' : ''}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
+                    {Array.from({ length: data.my_team.desired_size }).map((_, seatIdx) => {
+                      const m = data.my_team.members[seatIdx];
+                      if (m) {
+                        return (
+                          <TouchableOpacity
+                            key={m.user_id}
+                            onPress={() => onViewProfile(m.user_id)}
+                            style={[
+                              styles.memberChip,
+                              {
+                                backgroundColor: theme.primarySoft,
+                                borderWidth: 1.2,
+                                borderColor: '#7C3AED',
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 6,
+                              },
+                            ]}
+                          >
+                            <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: '#7C3AED', alignItems: 'center', justifyContent: 'center' }}>
+                              <Text style={{ color: '#FFF', fontSize: 10, fontWeight: '900' }}>{seatIdx + 1}</Text>
+                            </View>
+                            <Text style={{ fontWeight: '800', color: theme.text, fontSize: 12 }}>
+                              {m.name} {m.is_leader ? '★' : ''}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      }
+                      return (
+                        <View
+                          key={`empty-${seatIdx}`}
+                          style={[
+                            styles.memberChip,
+                            {
+                              backgroundColor: 'transparent',
+                              borderWidth: 1.2,
+                              borderStyle: 'dashed',
+                              borderColor: theme.border,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                            },
+                          ]}
+                        >
+                          <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: 'rgba(148,163,184,0.2)', alignItems: 'center', justifyContent: 'center' }}>
+                            <Text style={{ color: theme.textMuted, fontSize: 10, fontWeight: '900' }}>{seatIdx + 1}</Text>
+                          </View>
+                          <Text style={{ color: theme.textMuted, fontSize: 11.5, fontWeight: '700' }}>Open Seat</Text>
+                        </View>
+                      );
+                    })}
                   </View>
                   <TouchableOpacity
                     style={[styles.outlineBtn, { borderColor: theme.danger, marginTop: 4 }]}

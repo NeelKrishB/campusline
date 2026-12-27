@@ -16,6 +16,8 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, formatCollegeTime, formatRupees } from '../api/client';
+import { SpatialAudio } from '../audio/spatialAudio';
+import { LiquidGlassCard, LiquidGlassPill } from '../components/LiquidGlass';
 import { LondonEye3DView } from '../components/art/LondonEye3DView';
 import type { LondonEyeSharedState } from '../graphics3d/scenes/LondonEyeScene';
 import { useAuth } from '../context/AuthContext';
@@ -33,22 +35,30 @@ interface Props {
 
 const TAGS = ['All', 'Tech', 'Cultural', 'Games', 'Others'];
 
+// Exact Part 12.2 status palette (always paired with readable text label)
 const BADGE_COLORS: Record<string, string> = {
-  Registered: '#10B981',
-  'Filling fast': '#F59E0B',
-  Waitlist: '#EC4899',
-  Bookmarked: '#38BDF8',
-  'Payment in progress': '#8B5CF6',
+  Registered: '#10B981', // Green
+  'Filling fast': '#F97316', // Orange
+  Waitlist: '#8B5CF6', // Violet
+  Bookmarked: '#F59E0B', // Gold
+  'Sold out': '#D97706', // Amber
+  'Payment in progress': '#7C3AED',
 };
 
+const TIME_ARC_PRESETS = [
+  { label: '08:30', hour: 8.5, icon: 'partly-sunny-outline' as const, name: 'Morning' },
+  { label: '14:30', hour: 14.5, icon: 'sunny-outline' as const, name: 'Afternoon' },
+  { label: '18:45', hour: 18.75, icon: 'cloudy-night-outline' as const, name: 'Dusk' },
+  { label: '22:00', hour: 22.0, icon: 'moon-outline' as const, name: 'Night' },
+];
+
 /**
- * Full 3D London Eye Events Discovery World (Phase 3):
- * - Renders the full cantilevered 3D London Eye, 24 Blender glass passenger capsules, Thames river,
- *   Westminster Bridge, Big Ben, city skyline, moving riverboats & clouds across iOS, Android & Web.
- * - Zero-re-render 60 FPS gesture loop: finger drag & spring momentum update `sceneStateRef`
- *   directly in the Three.js rAF loop; React only updates when the snapped pod index changes.
- * - Selected capsule moves prominently forward with a connected frosted-glass event HUD card.
- * - Empty state smoothly swings the 3D camera to the symmetrical front-facing view of the wheel.
+ * Full 3D London Eye Edge-On Interactive Capsule Discovery World:
+ * - White-Silver Morning / Champagne-Gold Night wheel + full London land, roads, embankment & 4 architectural styles.
+ * - Selected capsule centered edge-on at ~78% screen width with neighbouring pods peeking above & below.
+ * - Liquid Glass controls auto-fade to ~32% while spinning so the 3D London world shines unobstructed.
+ * - Includes expandable search, Time-Travel Sun Arc, optional GPU Drone Show, Pod Dive transition,
+ *   proportional real-occupancy indicator, loading shimmer, front-view empty state, and error retry.
  */
 export const EventsFerrisWheelScreen: React.FC<Props> = ({
   clubFilter,
@@ -64,11 +74,15 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [listMode, setListMode] = useState(false);
+  const [searchExpanded, setSearchExpanded] = useState(false);
+  const [showTimeArc, setShowTimeArc] = useState(false);
+  const [timeHour, setTimeHour] = useState<number | null>(null);
 
   // Filters (identical API contracts & query parameters)
   const [search, setSearch] = useState('');
-  const [dateBucket, setDateBucket] = useState<string | null>(null); // today | this_week | later | null
+  const [dateBucket, setDateBucket] = useState<string | null>(null);
   const [tag, setTag] = useState<string>('All');
   const [partType, setPartType] = useState<string | null>(null);
   const [priceFilter, setPriceFilter] = useState<string | null>(null);
@@ -76,20 +90,34 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
-  // Snapped active pod index (only updates React state on integer pod change -> zero 60fps re-renders!)
   const [activeIdx, setActiveIdx] = useState(0);
   const animVal = useRef(new Animated.Value(0)).current;
   const zoomScale = useRef(new Animated.Value(1)).current;
+  const chromeOpacity = useRef(new Animated.Value(1)).current;
   const lastSnappedRef = useRef(0);
 
-  // Shared mutable state read directly inside LondonEyeScene's requestAnimationFrame loop
   const sceneStateRef = useRef<LondonEyeSharedState>({
     wheelPos: 0,
     eventCount: 0,
     emptyMode: false,
     zoomProgress: 0,
-    activeAccentHex: '#38BDF8',
+    activeAccentHex: '#FBBF24',
+    timeOfDayHour: null,
+    activeOccupancyRatio: 0,
+    nextDeadlineDateIso: null,
+    droneShowKey: 0,
   });
+
+  const setSpinningChrome = useCallback(
+    (spinning: boolean) => {
+      Animated.timing(chromeOpacity, {
+        toValue: spinning ? 0.32 : 1.0,
+        duration: spinning ? 140 : 220,
+        useNativeDriver: true,
+      }).start();
+    },
+    [chromeOpacity]
+  );
 
   useEffect(() => {
     const sub = animVal.addListener(({ value }) => {
@@ -98,6 +126,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
       if (nearest !== lastSnappedRef.current) {
         lastSnappedRef.current = nearest;
         setActiveIdx(nearest);
+        SpatialAudio.playCapsuleSnap();
         if (Platform.OS !== 'web') {
           Haptics.selectionAsync().catch(() => {});
         }
@@ -107,30 +136,16 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   }, [animVal]);
 
   const spinToIndex = useCallback(
-    (targetIdx: number, brisk: boolean = false) => {
+    (targetIdx: number, brisk = false) => {
       if (events.length === 0) return;
       const clamped = Math.max(0, Math.min(events.length - 1, targetIdx));
       if (brisk) {
         Animated.sequence([
-          Animated.timing(animVal, {
-            toValue: clamped + 1.6,
-            duration: 240,
-            useNativeDriver: false,
-          }),
-          Animated.spring(animVal, {
-            toValue: clamped,
-            friction: 7,
-            tension: 58,
-            useNativeDriver: false,
-          }),
+          Animated.timing(animVal, { toValue: clamped + 1.6, duration: 240, useNativeDriver: false }),
+          Animated.spring(animVal, { toValue: clamped, friction: 8, tension: 62, useNativeDriver: false }),
         ]).start();
       } else {
-        Animated.spring(animVal, {
-          toValue: clamped,
-          friction: 7.4,
-          tension: 64,
-          useNativeDriver: false,
-        }).start();
+        Animated.spring(animVal, { toValue: clamped, friction: 8.2, tension: 68, useNativeDriver: false }).start();
       }
     },
     [animVal, events.length]
@@ -139,6 +154,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   const fetchEvents = useCallback(
     async (withBriskSpin = false) => {
       setLoading(true);
+      setFetchError(null);
       try {
         const params = new URLSearchParams();
         if (search.trim()) params.append('q', search.trim());
@@ -153,6 +169,9 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
         setEvents(rows);
         sceneStateRef.current.eventCount = rows.length;
         sceneStateRef.current.emptyMode = rows.length === 0;
+        // Feed actual next registration deadline from backend into Big Ben Clock Tower hands (never invented!)
+        const nextDead = rows.find((r) => r.registration_closes_at || r.start_at);
+        sceneStateRef.current.nextDeadlineDateIso = nextDead?.registration_closes_at || nextDead?.start_at || null;
         if (rows.length > 0) {
           animVal.setValue(0);
           sceneStateRef.current.wheelPos = 0;
@@ -161,12 +180,13 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           if (withBriskSpin) {
             Animated.sequence([
               Animated.timing(animVal, { toValue: Math.min(rows.length - 1, 1.8), duration: 220, useNativeDriver: false }),
-              Animated.spring(animVal, { toValue: 0, friction: 7, tension: 60, useNativeDriver: false }),
+              Animated.spring(animVal, { toValue: 0, friction: 8, tension: 64, useNativeDriver: false }),
             ]).start();
           }
         }
-      } catch {
+      } catch (err: any) {
         setEvents([]);
+        setFetchError(err?.message || 'Unable to load campus events right now.');
         sceneStateRef.current.eventCount = 0;
         sceneStateRef.current.emptyMode = true;
       } finally {
@@ -180,47 +200,70 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     fetchEvents(false);
   }, [fetchEvents, refreshTick]);
 
-  // Sync active capsule accent color & empty camera mode cleanly into 3D scene
   const currentEvent = events[activeIdx] || null;
+
+  const resolvedBadge = useMemo(() => {
+    if (!currentEvent) return null;
+    if (currentEvent.pod_badge) return currentEvent.pod_badge;
+    if (currentEvent.seats?.available_seats === 0 && !currentEvent.waitlist_enabled) return 'Sold out';
+    if (currentEvent.is_bookmarked) return 'Bookmarked';
+    return null;
+  }, [currentEvent]);
+
   useEffect(() => {
     sceneStateRef.current.eventCount = events.length;
     sceneStateRef.current.emptyMode = !loading && events.length === 0;
-    const badgeHex = currentEvent?.pod_badge ? BADGE_COLORS[currentEvent.pod_badge] : null;
+    const badgeHex = resolvedBadge ? BADGE_COLORS[resolvedBadge] : null;
     sceneStateRef.current.activeAccentHex =
-      badgeHex || currentEvent?.club_accent_color || (theme.isDark ? '#FBBF24' : '#38BDF8');
-  }, [events.length, loading, currentEvent, theme.isDark]);
+      badgeHex || currentEvent?.club_accent_color || (theme.isDark ? '#FBBF24' : '#0EA5E9');
+    const usable = Math.max(currentEvent?.seats?.usable_seats || 0, 1);
+    const taken = Math.max(0, usable - (currentEvent?.seats?.available_seats ?? usable));
+    sceneStateRef.current.activeOccupancyRatio = Math.min(1, taken / usable);
+  }, [events.length, loading, currentEvent, resolvedBadge, theme.isDark]);
 
-  // Finger-following PanResponder with velocity momentum & spring snap directly driving 3D wheel!
+  // Sync Time-Travel Sun Arc override into 3D lighting rig
+  useEffect(() => {
+    sceneStateRef.current.timeOfDayHour = timeHour;
+  }, [timeHour]);
+
+  // Finger-following PanResponder with rubber-band ends, velocity momentum & critically damped snap!
   const dragStartPos = useRef(0);
   const panResponder = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 8 && Math.abs(g.dy) > Math.abs(g.dx),
         onPanResponderGrant: () => {
+          setSpinningChrome(true);
           animVal.stopAnimation((val) => {
             dragStartPos.current = val;
           });
         },
         onPanResponderMove: (_, g) => {
           if (events.length <= 1) return;
-          const deltaPods = -g.dy / 145;
-          const next = Math.max(-0.35, Math.min(events.length - 0.65, dragStartPos.current + deltaPods));
-          animVal.setValue(next);
+          const raw = dragStartPos.current - g.dy / 140;
+          // Rubber-band elastic resistance past both ends (0 and N-1)
+          const maxIdx = events.length - 1;
+          let next = raw;
+          if (raw < 0) next = raw * 0.28;
+          else if (raw > maxIdx) next = maxIdx + (raw - maxIdx) * 0.28;
+          animVal.setValue(Math.max(-0.42, Math.min(maxIdx + 0.42, next)));
         },
         onPanResponderRelease: (_, g) => {
+          setSpinningChrome(false);
           if (events.length === 0) return;
-          const projected = sceneStateRef.current.wheelPos - g.vy * 0.48;
+          const projected = sceneStateRef.current.wheelPos - g.vy * 0.46;
           const snapIdx = Math.max(0, Math.min(events.length - 1, Math.round(projected)));
           Animated.spring(animVal, {
             toValue: snapIdx,
-            velocity: -g.vy * 1.4,
-            friction: 7.2,
-            tension: 62,
+            velocity: -g.vy * 1.35,
+            friction: 8.2,
+            tension: 66,
             useNativeDriver: false,
           }).start();
         },
+        onPanResponderTerminate: () => setSpinningChrome(false),
       }),
-    [animVal, events.length]
+    [animVal, events.length, setSpinningChrome]
   );
 
   const toggleBookmark = async (ev: any) => {
@@ -232,15 +275,21 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     } catch {}
   };
 
+  // Pod Dive transition: smoothly flies 3D camera into capsule glass with selective DoF before opening EventDetailModal!
   const handlePodZoomOpen = (eventId: string) => {
     sceneStateRef.current.zoomProgress = 1;
     Animated.sequence([
-      Animated.timing(zoomScale, { toValue: 1.05, duration: 150, useNativeDriver: true }),
+      Animated.timing(zoomScale, { toValue: 1.07, duration: 210, useNativeDriver: true }),
       Animated.timing(zoomScale, { toValue: 1, duration: 110, useNativeDriver: true }),
     ]).start(() => {
       sceneStateRef.current.zoomProgress = 0;
       onOpenEvent(eventId);
     });
+  };
+
+  const triggerDroneShow = () => {
+    sceneStateRef.current.droneShowKey = (sceneStateRef.current.droneShowKey || 0) + 1;
+    if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   };
 
   const hasActiveFilters = Boolean(
@@ -258,73 +307,100 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     onClearClubFilter();
   };
 
-  const badgeColor = currentEvent?.pod_badge ? BADGE_COLORS[currentEvent.pod_badge] || theme.primary : null;
+  const badgeColor = resolvedBadge ? BADGE_COLORS[resolvedBadge] || theme.primary : null;
+
+  // Real proportional occupancy visualization (strictly from backend seats data)
+  const occupancyDots = useMemo(() => {
+    if (!currentEvent?.seats) return { filled: 0, total: 6 };
+    const total = 6;
+    const usable = Math.max(currentEvent.seats.usable_seats || 1, 1);
+    const taken = Math.max(0, usable - (currentEvent.seats.available_seats ?? usable));
+    return { filled: Math.round((taken / usable) * total), total };
+  }, [currentEvent]);
 
   return (
     <View style={styles.root}>
-      {/* FULL 3D LONDON EYE, THAMES RIVER, WESTMINSTER, BIG BEN & SKYLINE WORLD */}
+      {/* FULL 3D LONDON EYE, LIVING LONDON WORLD & EDGE-ON CAPSULE VIEWPORT */}
       <LondonEye3DView isDark={theme.isDark} paused={listMode} sharedRef={sceneStateRef} />
 
-      {/* Subtle top atmospheric vignette for crisp HUD legibility over bright daylight sky */}
-      <View
-        pointerEvents="none"
-        style={[
-          styles.topVignette,
-          { backgroundColor: theme.isDark ? 'rgba(4,8,23,0.44)' : 'rgba(11,25,48,0.22)' },
-        ]}
-      />
-
-      {/* Top Navigation & Search / Filter / Accessible List Controls */}
-      <View style={styles.topBar}>
+      {/* Compact Liquid Glass Top Bar (fades gracefully to 32% while spinning!) */}
+      <Animated.View style={[styles.topBar, { opacity: chromeOpacity }]} pointerEvents="box-none">
         <View style={styles.topTitleRow}>
-          <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
-            <Text style={styles.kicker} numberOfLines={1}>
-              {user?.college_name || 'CAMPUSLINE'} · {theme.isDark ? 'NIGHT 3D' : 'DAY 3D'}
-            </Text>
-            <Text style={styles.screenTitle} numberOfLines={1}>
-              {clubFilter ? clubFilter.name : 'Events Wheel'}
-            </Text>
-          </View>
+          <LiquidGlassPill isDark={theme.isDark} style={styles.titleGlassPill}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.kicker, { color: theme.isDark ? '#FDE68A' : '#0369A1' }]} numberOfLines={1} ellipsizeMode="tail">
+                {user?.college_name?.split(' ').slice(0, 2).join(' ') || 'CAMPUSLINE'} ·{' '}
+                {timeHour !== null ? `${String(Math.floor(timeHour)).padStart(2, '0')}:${timeHour % 1 >= 0.5 ? '30' : '00'}` : theme.isDark ? 'GOLD NIGHT' : 'SILVER DAY'}
+              </Text>
+              <Text style={[styles.screenTitle, { color: theme.text }]} numberOfLines={1} ellipsizeMode="tail">
+                {clubFilter ? clubFilter.name : 'Events Wheel'}
+              </Text>
+            </View>
+          </LiquidGlassPill>
 
-          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center', flexShrink: 0 }}>
-            <TouchableOpacity
+          <View style={{ flexDirection: 'row', gap: 4, alignItems: 'center', flexShrink: 0 }}>
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              active
+              activeColor="rgba(124, 58, 237, 0.88)"
               onPress={onOpenFests}
-              style={[styles.pillAction, { backgroundColor: 'rgba(124, 58, 237, 0.90)' }]}
+              style={{ paddingHorizontal: 8, paddingVertical: 5 }}
               accessibilityLabel="Browse college fests and passes"
             >
-              <Ionicons name="sparkles" size={14} color="#FFF" />
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Fests</Text>
-            </TouchableOpacity>
+              <Ionicons name="sparkles" size={12} color="#FFF" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Fests</Text>
+            </LiquidGlassPill>
+
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              onPress={() => setSearchExpanded((v) => !v)}
+              active={searchExpanded || search.length > 0}
+              style={styles.iconPill}
+              accessibilityLabel="Expand search bar"
+            >
+              <Ionicons name="search" size={15} color={searchExpanded || search.length > 0 ? '#FFF' : theme.text} />
+            </LiquidGlassPill>
+
             {onOpenCreateEvent && (
-              <TouchableOpacity
+              <LiquidGlassPill
+                isDark={theme.isDark}
+                active
+                activeColor="#059669"
                 onPress={onOpenCreateEvent}
-                style={[styles.iconCircle, { backgroundColor: '#059669' }]}
+                style={styles.iconPill}
                 accessibilityLabel="Create new event"
               >
-                <Ionicons name="add" size={20} color="#FFF" />
-              </TouchableOpacity>
+                <Ionicons name="add" size={17} color="#FFF" />
+              </LiquidGlassPill>
             )}
-            <TouchableOpacity
+
+            <LiquidGlassPill
+              isDark={theme.isDark}
               onPress={onOpenNotifications}
-              style={[styles.iconCircle, { backgroundColor: theme.cardGlass, borderWidth: 1, borderColor: theme.border }]}
+              style={styles.iconPill}
               accessibilityLabel="Notifications inbox"
             >
-              <Ionicons name="notifications-outline" size={19} color={theme.text} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={toggleTheme}
-              style={[styles.iconCircle, { backgroundColor: theme.cardGlass, borderWidth: 1, borderColor: theme.border }]}
-              accessibilityLabel="Toggle day or night mode"
+              <Ionicons name="notifications-outline" size={15} color={theme.text} />
+            </LiquidGlassPill>
+
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              onPress={() => {
+                setTimeHour(null);
+                toggleTheme();
+              }}
+              style={styles.iconPill}
+              accessibilityLabel="Toggle day silver or night gold mode"
             >
-              <Ionicons name={theme.isDark ? 'sunny' : 'moon'} size={18} color={theme.accent} />
-            </TouchableOpacity>
+              <Ionicons name={theme.isDark ? 'sunny' : 'moon'} size={15} color={theme.accent} />
+            </LiquidGlassPill>
           </View>
         </View>
 
-        {/* Search + Quick List View + Filter Icon */}
-        <View style={styles.searchRow}>
-          <View style={[styles.searchBox, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}>
-            <Ionicons name="search" size={17} color={theme.textMuted} />
+        {/* Expandable Liquid Glass Search Bar */}
+        {(searchExpanded || search.length > 0) && (
+          <LiquidGlassCard isDark={theme.isDark} radius={16} style={{ marginBottom: 8 }} contentStyle={styles.searchInner}>
+            <Ionicons name="search" size={16} color={theme.textMuted} />
             <TextInput
               value={search}
               onChangeText={setSearch}
@@ -332,41 +408,17 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               placeholderTextColor={theme.textMuted}
               style={{ flex: 1, color: theme.text, fontSize: 13.5, paddingVertical: 8 }}
               accessibilityLabel="Search campus events"
+              autoFocus={searchExpanded && search.length === 0}
             />
             {search.length > 0 && (
               <TouchableOpacity onPress={() => setSearch('')}>
                 <Ionicons name="close-circle" size={17} color={theme.textMuted} />
               </TouchableOpacity>
             )}
-          </View>
+          </LiquidGlassCard>
+        )}
 
-          <TouchableOpacity
-            onPress={() => setListMode((v) => !v)}
-            style={[
-              styles.toolBtn,
-              { backgroundColor: listMode ? theme.primary : theme.cardGlass, borderColor: theme.border },
-            ]}
-            accessibilityLabel={listMode ? 'Switch to 3D Ferris wheel view' : 'Switch to accessible list view'}
-          >
-            <Ionicons name={listMode ? 'aperture-outline' : 'list'} size={19} color={listMode ? '#FFF' : theme.text} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setShowFilters(true)}
-            style={[
-              styles.toolBtn,
-              {
-                backgroundColor: hasActiveFilters ? theme.accent : theme.cardGlass,
-                borderColor: theme.border,
-              },
-            ]}
-            accessibilityLabel="Open event filters"
-          >
-            <Ionicons name="options" size={19} color={hasActiveFilters ? '#FFF' : theme.text} />
-          </TouchableOpacity>
-        </View>
-
-        {/* Today / This week / Later Strip + Active Club Filter Chip */}
+        {/* Today / This Week / Later + List + Filter + Time-Travel Sun Arc + Drone Show */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.stripRow}>
           {[
             { key: null, label: 'All Pods' },
@@ -374,55 +426,149 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
             { key: 'this_week', label: 'This week' },
             { key: 'later', label: 'Later' },
           ].map((b) => (
-            <TouchableOpacity
+            <LiquidGlassPill
               key={String(b.key)}
+              isDark={theme.isDark}
+              active={dateBucket === b.key}
+              activeColor={theme.primary}
               onPress={() => setDateBucket(b.key)}
-              style={[
-                styles.stripChip,
-                {
-                  backgroundColor: dateBucket === b.key ? theme.primary : theme.cardGlass,
-                  borderColor: dateBucket === b.key ? theme.primary : theme.border,
-                },
-              ]}
+              style={{ paddingHorizontal: 12, paddingVertical: 6 }}
             >
-              <Text style={{ color: dateBucket === b.key ? '#FFF' : theme.text, fontWeight: '800', fontSize: 12 }}>
+              <Text style={{ color: dateBucket === b.key ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
                 {b.label}
               </Text>
-            </TouchableOpacity>
+            </LiquidGlassPill>
           ))}
+
+          <LiquidGlassPill
+            isDark={theme.isDark}
+            active={listMode}
+            activeColor={theme.primary}
+            onPress={() => setListMode((v) => !v)}
+            style={{ paddingHorizontal: 10, paddingVertical: 6 }}
+            accessibilityLabel={listMode ? 'Switch to 3D Ferris wheel view' : 'Switch to accessible list view'}
+          >
+            <Ionicons name={listMode ? 'aperture-outline' : 'list'} size={15} color={listMode ? '#FFF' : theme.text} />
+            <Text style={{ color: listMode ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+              {listMode ? '3D' : 'List'}
+            </Text>
+          </LiquidGlassPill>
+
+          <LiquidGlassPill
+            isDark={theme.isDark}
+            active={hasActiveFilters}
+            activeColor={theme.accent}
+            onPress={() => setShowFilters(true)}
+            style={{ paddingHorizontal: 10, paddingVertical: 6 }}
+            accessibilityLabel="Open event filters"
+          >
+            <Ionicons name="options" size={15} color={hasActiveFilters ? '#FFF' : theme.text} />
+          </LiquidGlassPill>
+
+          <LiquidGlassPill
+            isDark={theme.isDark}
+            active={showTimeArc || timeHour !== null}
+            activeColor="#D97706"
+            onPress={() => setShowTimeArc((v) => !v)}
+            style={{ paddingHorizontal: 10, paddingVertical: 6 }}
+            accessibilityLabel="Time-travel sun arc lighting control"
+          >
+            <Ionicons name="sunny-outline" size={15} color={showTimeArc || timeHour !== null ? '#FFF' : theme.accent} />
+            <Text style={{ color: showTimeArc || timeHour !== null ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11 }}>
+              Sun Arc
+            </Text>
+          </LiquidGlassPill>
+
+          <LiquidGlassPill
+            isDark={theme.isDark}
+            onPress={triggerDroneShow}
+            style={{ paddingHorizontal: 10, paddingVertical: 6 }}
+            accessibilityLabel="Launch optional 3D drone light show over Thames"
+          >
+            <Ionicons name="planet-outline" size={14} color="#FBBF24" />
+          </LiquidGlassPill>
+
           {clubFilter && (
-            <TouchableOpacity
+            <LiquidGlassPill
+              isDark={theme.isDark}
+              active
+              activeColor="#F59E0B"
               onPress={onClearClubFilter}
-              style={[styles.stripChip, { backgroundColor: '#F59E0B', borderColor: '#F59E0B', flexDirection: 'row', gap: 5, alignItems: 'center' }]}
+              style={{ paddingHorizontal: 11, paddingVertical: 6 }}
             >
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Club: {clubFilter.name}</Text>
-              <Ionicons name="close" size={14} color="#FFF" />
-            </TouchableOpacity>
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11.5 }}>Club: {clubFilter.name}</Text>
+              <Ionicons name="close" size={13} color="#FFF" />
+            </LiquidGlassPill>
           )}
         </ScrollView>
-      </View>
+
+        {/* Time-Travel Sun Arc Interactive Control (Morning / Afternoon / Dusk / Night + Reset) */}
+        {showTimeArc && (
+          <LiquidGlassCard isDark={theme.isDark} radius={18} style={{ marginTop: 2 }} contentStyle={styles.sunArcRow}>
+            {TIME_ARC_PRESETS.map((p) => {
+              const selected = timeHour !== null && Math.abs(timeHour - p.hour) < 1.2;
+              return (
+                <TouchableOpacity
+                  key={p.name}
+                  onPress={() => setTimeHour(p.hour)}
+                  style={[
+                    styles.sunArcBtn,
+                    { backgroundColor: selected ? '#F59E0B' : 'rgba(148,163,184,0.16)' },
+                  ]}
+                >
+                  <Ionicons name={p.icon} size={13} color={selected ? '#0F172A' : theme.accent} />
+                  <Text style={{ color: selected ? '#0F172A' : theme.text, fontWeight: '800', fontSize: 10.5 }}>
+                    {p.name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+            <TouchableOpacity
+              onPress={() => {
+                setTimeHour(null);
+                setShowTimeArc(false);
+              }}
+              style={[styles.sunArcBtn, { backgroundColor: theme.primarySoft }]}
+            >
+              <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 10.5 }}>Today</Text>
+            </TouchableOpacity>
+          </LiquidGlassCard>
+        )}
+      </Animated.View>
 
       {/* Main Interactive Stage */}
       {loading ? (
         <View style={styles.centerBox}>
-          <View style={styles.loadingPill}>
+          <LiquidGlassPill isDark={theme.isDark} style={{ paddingHorizontal: 18, paddingVertical: 11 }}>
             <ActivityIndicator size="small" color="#FBBF24" />
-            <Text style={{ color: '#FFF', fontWeight: '800', marginLeft: 10 }}>Loading 3D observation capsules...</Text>
-          </View>
+            <Text style={{ color: theme.text, fontWeight: '800', marginLeft: 8, fontSize: 12.5 }}>
+              Aligning 3D observation capsules...
+            </Text>
+          </LiquidGlassPill>
+        </View>
+      ) : fetchError ? (
+        <View style={styles.emptyStage} pointerEvents="box-none">
+          <LiquidGlassCard isDark={theme.isDark} radius={26} style={{ width: '100%', maxWidth: 380 }} contentStyle={{ padding: 20, alignItems: 'center' }}>
+            <Ionicons name="cloud-offline-outline" size={28} color={theme.danger} />
+            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text, marginTop: 6 }}>Could not reach campus server</Text>
+            <Text style={{ fontSize: 12.5, color: theme.textMuted, textAlign: 'center', marginTop: 4 }}>{fetchError}</Text>
+            <TouchableOpacity onPress={() => fetchEvents(false)} style={[styles.clearBtn, { backgroundColor: theme.primary }]}>
+              <Ionicons name="refresh" size={15} color="#FFF" />
+              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 13 }}>Retry</Text>
+            </TouchableOpacity>
+          </LiquidGlassCard>
         </View>
       ) : events.length === 0 ? (
-        /* 3D Camera Automatically Swings to Front-Facing Symmetrical London Eye View! */
+        /* 3D Camera Automatically Swings over 900ms to Front-Facing Symmetrical London Eye View! */
         <View style={styles.emptyStage} pointerEvents="box-none">
-          <View
-            style={[
-              styles.emptyGlassCard,
-              {
-                backgroundColor: theme.isDark ? 'rgba(9, 16, 36, 0.84)' : 'rgba(255, 253, 248, 0.88)',
-                borderColor: theme.isDark ? 'rgba(251,191,36,0.45)' : 'rgba(2,132,199,0.35)',
-              },
-            ]}
+          <LiquidGlassCard
+            isDark={theme.isDark}
+            radius={26}
+            accentBorder={theme.isDark ? 'rgba(251,191,36,0.45)' : 'rgba(2,132,199,0.40)'}
+            style={{ width: '100%', maxWidth: 380 }}
+            contentStyle={{ padding: 20, alignItems: 'center' }}
           >
-            <Ionicons name="aperture-outline" size={26} color={theme.accent} />
+            <Ionicons name="aperture-outline" size={28} color={theme.accent} />
             <Text style={{ fontSize: 20, fontWeight: '900', color: theme.text, marginTop: 6 }}>No event found</Text>
             <Text style={{ fontSize: 13, color: theme.textMuted, textAlign: 'center', marginTop: 4, lineHeight: 19 }}>
               {hasActiveFilters
@@ -430,54 +576,55 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                 : 'No upcoming campus events are scheduled on the wheel yet.'}
             </Text>
             {hasActiveFilters && (
-              <TouchableOpacity
-                onPress={clearAllFilters}
-                style={[styles.clearBtn, { backgroundColor: theme.primary }]}
-              >
+              <TouchableOpacity onPress={clearAllFilters} style={[styles.clearBtn, { backgroundColor: theme.primary }]}>
                 <Ionicons name="refresh" size={16} color="#FFF" />
                 <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 13 }}>Clear All Filters</Text>
               </TouchableOpacity>
             )}
-          </View>
+          </LiquidGlassCard>
         </View>
       ) : listMode ? (
-        /* Accessible Screen-Reader Friendly Quick List View */
+        /* Accessible Screen-Reader Friendly Liquid Glass List View */
         <FlatList
           data={events}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 110, gap: 12 }}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 110, gap: 12, maxWidth: 740, width: '100%', alignSelf: 'center' }}
           renderItem={({ item }) => (
             <TouchableOpacity
               onPress={() => onOpenEvent(item.id)}
+              activeOpacity={0.9}
               accessibilityRole="button"
               accessibilityLabel={`${item.title} by ${item.club_name}, ${formatCollegeTime(item.start_at, item.college_timezone)}, ${formatRupees(item.effective_fee_paise)}, ${item.seats.available_seats} seats left`}
-              style={[styles.listCard, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}
             >
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 11, fontWeight: '900', color: item.club_accent_color || theme.primary }}>
-                  {item.club_name.toUpperCase()}
+              <LiquidGlassCard isDark={theme.isDark} radius={20} contentStyle={{ padding: 15 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 11, fontWeight: '900', color: item.club_accent_color || theme.primary }}>
+                    {item.club_name.toUpperCase()}
+                  </Text>
+                  {item.pod_badge && (
+                    <View style={[styles.badge, { backgroundColor: BADGE_COLORS[item.pod_badge] || theme.primary }]}>
+                      <Text style={styles.badgeText}>{item.pod_badge}</Text>
+                    </View>
+                  )}
+                </View>
+                <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text, marginTop: 4 }} numberOfLines={2}>
+                  {item.title}
                 </Text>
-                {item.pod_badge && (
-                  <View style={[styles.badge, { backgroundColor: BADGE_COLORS[item.pod_badge] || theme.primary }]}>
-                    <Text style={styles.badgeText}>{item.pod_badge}</Text>
-                  </View>
-                )}
-              </View>
-              <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text, marginTop: 4 }}>{item.title}</Text>
-              <Text style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
-                {formatCollegeTime(item.start_at, item.college_timezone)} · {item.venue}
-              </Text>
-              <View style={styles.listFooter}>
-                <Text style={{ fontWeight: '800', color: theme.text }}>{formatRupees(item.effective_fee_paise)}</Text>
-                <Text style={{ fontWeight: '700', color: item.seats.available_seats > 0 ? theme.success : theme.danger }}>
-                  {item.seats.available_seats > 0 ? `${item.seats.available_seats} seats left` : 'Waitlist'}
+                <Text style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
+                  {formatCollegeTime(item.start_at, item.college_timezone)} · {item.venue}
                 </Text>
-              </View>
+                <View style={styles.listFooter}>
+                  <Text style={{ fontWeight: '800', color: theme.text }}>{formatRupees(item.effective_fee_paise)}</Text>
+                  <Text style={{ fontWeight: '700', color: item.seats.available_seats > 0 ? theme.success : theme.danger }}>
+                    {item.seats.available_seats > 0 ? `${item.seats.available_seats} seats left` : 'Waitlist'}
+                  </Text>
+                </View>
+              </LiquidGlassCard>
             </TouchableOpacity>
           )}
         />
       ) : (
-        /* INTERACTIVE 3D GESTURE STAGE — UNOBSTRUCTED 3D LONDON EYE + CONNECTED FROSTED POD HUD */
+        /* INTERACTIVE EDGE-ON 3D GESTURE STAGE — SELECTED CAPSULE AT ~78% WIDTH */
         <View
           style={styles.wheelStage}
           {...panResponder.panHandlers}
@@ -490,177 +637,160 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               }
             : {})}
         >
-          {/* Connected Frosted-Glass Capsule Callout anchored beside the prominent 3D Glass Capsule */}
+          {/* Prominent 78%-width Liquid Glass Event Panel Visually Framed Inside Foreground Capsule */}
           {currentEvent && (
-            <Animated.View style={[styles.hudAnchorRow, { transform: [{ scale: zoomScale }] }]}>
-              {/* Glowing Spatial Tether connecting the 3D Capsule Rim to the Frosted HUD Card */}
-              <View style={styles.tetherWrap} pointerEvents="none">
-                <View
-                  style={[
-                    styles.tetherNode,
-                    {
-                      backgroundColor: badgeColor || (theme.isDark ? '#FBBF24' : '#38BDF8'),
-                      borderColor: '#FFFFFF',
-                    },
-                  ]}
-                />
-                <View
-                  style={[
-                    styles.tetherLine,
-                    { backgroundColor: badgeColor || (theme.isDark ? '#FBBF24' : '#38BDF8') },
-                  ]}
-                />
-              </View>
-
+            <Animated.View style={[styles.capsuleHudContainer, { transform: [{ scale: zoomScale }] }]}>
               <TouchableOpacity
                 activeOpacity={0.94}
                 onPress={() => handlePodZoomOpen(currentEvent.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`Capsule ${activeIdx + 1} of ${events.length}: ${currentEvent.title} by ${currentEvent.club_name}. Tap to view details and book.`}
-                style={[
-                  styles.glassPodCard,
-                  {
-                    backgroundColor: theme.isDark ? 'rgba(10, 18, 42, 0.80)' : 'rgba(255, 253, 248, 0.86)',
-                    borderColor: badgeColor || (theme.isDark ? 'rgba(251, 191, 36, 0.65)' : 'rgba(2, 132, 199, 0.55)'),
-                  },
-                ]}
+                accessibilityLabel={`Capsule ${activeIdx + 1} of ${events.length}: ${currentEvent.title} by ${currentEvent.club_name}. Tap to dive into capsule and book.`}
               >
-                <View
-                  style={[
-                    styles.podGlassSheen,
-                    { backgroundColor: theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.58)' },
-                  ]}
-                />
-
-                {/* Pod Number & Club Header */}
-                <View style={styles.podHeader}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                    <View
-                      style={[
-                        styles.clubDot,
-                        { backgroundColor: currentEvent.club_accent_color || theme.primary },
-                      ]}
-                    />
-                    <Text
-                      style={{
-                        fontSize: 10.5,
-                        fontWeight: '900',
-                        letterSpacing: 0.7,
-                        color: currentEvent.club_accent_color || theme.primary,
-                      }}
-                      numberOfLines={1}
-                    >
-                      POD {String(activeIdx + 1).padStart(2, '0')} · {currentEvent.club_name.toUpperCase()}
-                    </Text>
-                  </View>
-                  {currentEvent.pod_badge && (
-                    <View style={[styles.badge, { backgroundColor: badgeColor || theme.primary }]}>
-                      <Text style={styles.badgeText}>{currentEvent.pod_badge}</Text>
+                <LiquidGlassCard
+                  isDark={theme.isDark}
+                  radius={26}
+                  intensity={48}
+                  accentBorder={badgeColor || (theme.isDark ? 'rgba(251, 191, 36, 0.62)' : 'rgba(2, 132, 199, 0.50)')}
+                  contentStyle={{ padding: 15 }}
+                >
+                  {/* Club Color Chip, Pod Index, Status Badge & Bookmark */}
+                  <View style={styles.podHeader}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                      <View style={[styles.clubDot, { backgroundColor: currentEvent.club_accent_color || theme.primary }]} />
+                      <Text
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: '900',
+                          letterSpacing: 0.7,
+                          color: currentEvent.club_accent_color || theme.primary,
+                        }}
+                        numberOfLines={1}
+                      >
+                        POD {String(activeIdx + 1).padStart(2, '0')} · {currentEvent.club_name.toUpperCase()}
+                      </Text>
                     </View>
-                  )}
-                  <TouchableOpacity onPress={() => toggleBookmark(currentEvent)} style={{ paddingLeft: 6 }}>
-                    <Ionicons
-                      name={currentEvent.is_bookmarked ? 'bookmark' : 'bookmark-outline'}
-                      size={18}
-                      color={currentEvent.is_bookmarked ? '#38BDF8' : theme.textMuted}
-                    />
-                  </TouchableOpacity>
-                </View>
-
-                <Text style={[styles.podTitle, { color: theme.text }]} numberOfLines={2}>
-                  {currentEvent.title}
-                </Text>
-
-                <View style={styles.podMetaRow}>
-                  <Ionicons name="calendar-outline" size={13.5} color={theme.accent} />
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted }}>
-                    {formatCollegeTime(currentEvent.start_at, currentEvent.college_timezone)}
-                  </Text>
-                </View>
-                <View style={styles.podMetaRow}>
-                  <Ionicons name="location-outline" size={13.5} color={theme.primary} />
-                  <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={1}>
-                    {currentEvent.venue} ·{' '}
-                    {currentEvent.participation_type === 'team'
-                      ? `Team (${currentEvent.team_min_size}-${currentEvent.team_max_size})`
-                      : 'Individual'}
-                    {currentEvent.od_enabled ? ' · OD ✓' : ''}
-                  </Text>
-                </View>
-
-                <View style={[styles.podFooter, { borderTopColor: theme.border }]}>
-                  <View style={styles.pricePill}>
-                    <Text style={{ fontSize: 14.5, fontWeight: '900', color: theme.text }}>
-                      {formatRupees(currentEvent.effective_fee_paise)}
-                    </Text>
-                  </View>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '800',
-                        color: currentEvent.seats.available_seats > 0 ? theme.success : theme.danger,
-                      }}
+                    {resolvedBadge && (
+                      <View style={[styles.badge, { backgroundColor: badgeColor || theme.primary }]}>
+                        <Text style={styles.badgeText}>{resolvedBadge}</Text>
+                      </View>
+                    )}
+                    <TouchableOpacity
+                      onPress={() => toggleBookmark(currentEvent)}
+                      style={{ paddingLeft: 6, minWidth: 28, minHeight: 28, alignItems: 'center', justifyContent: 'center' }}
+                      accessibilityLabel={currentEvent.is_bookmarked ? 'Remove bookmark' : 'Bookmark event'}
                     >
-                      {currentEvent.seats.available_seats > 0
-                        ? `${currentEvent.seats.available_seats}/${currentEvent.seats.usable_seats} seats`
-                        : currentEvent.waitlist_enabled
-                        ? `Waitlist (${currentEvent.seats.waitlist_waiting_count})`
-                        : 'Sold Out'}
-                    </Text>
-                    <Ionicons name="arrow-forward-circle" size={21} color={theme.primary} />
+                      <Ionicons
+                        name={currentEvent.is_bookmarked ? 'bookmark' : 'bookmark-outline'}
+                        size={18}
+                        color={currentEvent.is_bookmarked ? '#F59E0B' : theme.textMuted}
+                      />
+                    </TouchableOpacity>
                   </View>
-                </View>
+
+                  <Text style={[styles.podTitle, { color: theme.text }]} numberOfLines={2}>
+                    {currentEvent.title}
+                  </Text>
+
+                  <View style={styles.podMetaRow}>
+                    <Ionicons name="calendar-outline" size={13.5} color={theme.accent} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted }}>
+                      {formatCollegeTime(currentEvent.start_at, currentEvent.college_timezone)}
+                    </Text>
+                  </View>
+                  <View style={styles.podMetaRow}>
+                    <Ionicons name="location-outline" size={13.5} color={theme.primary} />
+                    <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={1}>
+                      {currentEvent.venue} ·{' '}
+                      {currentEvent.participation_type === 'team'
+                        ? `Team (${currentEvent.team_min_size}-${currentEvent.team_max_size})`
+                        : 'Individual'}
+                      {currentEvent.od_enabled ? ' · OD ✓' : ''}
+                    </Text>
+                  </View>
+
+                  {/* Real Proportional Capsule Occupancy Indicator (never invented!) */}
+                  <View style={styles.occupancyRow}>
+                    <View style={{ flexDirection: 'row', gap: 3, alignItems: 'center' }}>
+                      {Array.from({ length: occupancyDots.total }).map((_, idx) => (
+                        <Ionicons
+                          key={idx}
+                          name="person"
+                          size={11}
+                          color={idx < occupancyDots.filled ? theme.accent : 'rgba(148,163,184,0.35)'}
+                        />
+                      ))}
+                      <Text style={{ fontSize: 10, fontWeight: '700', color: theme.textMuted, marginLeft: 4 }}>
+                        {currentEvent.seats.available_seats > 0
+                          ? `${currentEvent.seats.available_seats}/${currentEvent.seats.usable_seats} open`
+                          : currentEvent.waitlist_enabled
+                          ? `Waitlist (${currentEvent.seats.waitlist_waiting_count})`
+                          : 'Sold Out'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.podFooter, { borderTopColor: theme.border }]}>
+                    <View style={styles.pricePill}>
+                      <Text style={{ fontSize: 14, fontWeight: '900', color: theme.text }}>
+                        {formatRupees(currentEvent.effective_fee_paise)}
+                      </Text>
+                    </View>
+                    <View style={[styles.boardPodCta, { backgroundColor: theme.primary }]}>
+                      <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 11.5 }}>Open Pod</Text>
+                      <Ionicons name="arrow-forward" size={14} color="#FFF" />
+                    </View>
+                  </View>
+                </LiquidGlassCard>
               </TouchableOpacity>
             </Animated.View>
           )}
 
-          {/* Right Vertical Wheel Stepper & Pod Counter */}
-          <View style={styles.wheelNavControls}>
-            <TouchableOpacity
+          {/* Right Vertical Wheel Stepper & Pod Counter (fades during spin) */}
+          <Animated.View style={[styles.wheelNavControls, { opacity: chromeOpacity }]}>
+            <LiquidGlassPill
+              isDark={theme.isDark}
               onPress={() => spinToIndex(activeIdx - 1)}
-              disabled={activeIdx <= 0}
-              style={[styles.wheelStepBtn, { backgroundColor: theme.cardGlass, borderColor: theme.border, opacity: activeIdx <= 0 ? 0.35 : 1 }]}
+              style={[styles.wheelStepBtn, { opacity: activeIdx <= 0 ? 0.35 : 1 }]}
               accessibilityLabel="Previous event pod"
             >
-              <Ionicons name="chevron-up" size={20} color={theme.text} />
-            </TouchableOpacity>
-            <View style={[styles.podCounterPill, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}>
-              <Text style={{ color: theme.text, fontWeight: '900', fontSize: 11 }}>
+              <Ionicons name="chevron-up" size={18} color={theme.text} />
+            </LiquidGlassPill>
+            <LiquidGlassPill isDark={theme.isDark} style={styles.podCounterPill}>
+              <Text style={{ color: theme.text, fontWeight: '900', fontSize: 10.5 }}>
                 {activeIdx + 1}/{events.length}
               </Text>
-            </View>
-            <TouchableOpacity
+            </LiquidGlassPill>
+            <LiquidGlassPill
+              isDark={theme.isDark}
               onPress={() => spinToIndex(activeIdx + 1)}
-              disabled={activeIdx >= events.length - 1}
-              style={[styles.wheelStepBtn, { backgroundColor: theme.cardGlass, borderColor: theme.border, opacity: activeIdx >= events.length - 1 ? 0.35 : 1 }]}
+              style={[styles.wheelStepBtn, { opacity: activeIdx >= events.length - 1 ? 0.35 : 1 }]}
               accessibilityLabel="Next event pod"
             >
-              <Ionicons name="chevron-down" size={20} color={theme.text} />
-            </TouchableOpacity>
-          </View>
+              <Ionicons name="chevron-down" size={18} color={theme.text} />
+            </LiquidGlassPill>
+          </Animated.View>
 
-          <View style={styles.swipeHint}>
-            <Ionicons name="swap-vertical" size={13} color="#FDE68A" />
+          <Animated.View style={[styles.swipeHint, { opacity: chromeOpacity }]} pointerEvents="none">
+            <Ionicons name="swap-vertical" size={12.5} color="#FDE68A" />
             <Text style={styles.swipeHintText} numberOfLines={1}>
-              Swipe vertically to spin · Tap card to open
+              Swipe vertically to spin · Tap pod to board
             </Text>
-          </View>
+          </Animated.View>
         </View>
       )}
 
-      {/* Filter Drawer Modal (100% preserved) */}
+      {/* Liquid Glass Filter Bottom Sheet Modal */}
       <Modal visible={showFilters} transparent animationType="slide" onRequestClose={() => setShowFilters(false)}>
         <View style={styles.modalBackdrop}>
-          <View style={[styles.filterSheet, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+          <LiquidGlassCard isDark={theme.isDark} radius={28} style={styles.filterSheetWrap} contentStyle={{ padding: 22 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <Text style={{ fontSize: 19, fontWeight: '900', color: theme.text }}>Filter Ferris Wheel Pods</Text>
-              <TouchableOpacity onPress={() => setShowFilters(false)}>
+              <TouchableOpacity onPress={() => setShowFilters(false)} style={{ padding: 6 }}>
                 <Ionicons name="close" size={24} color={theme.textMuted} />
               </TouchableOpacity>
             </View>
 
-            <Text style={[styles.filterHeading, { color: theme.textMuted }]}>TAG</Text>
+            <Text style={[styles.filterHeading, { color: theme.textMuted }]}>CATEGORY</Text>
             <View style={styles.chipWrap}>
               {TAGS.map((t) => (
                 <TouchableOpacity
@@ -707,7 +837,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               ))}
               <TouchableOpacity
                 onPress={() => setBookmarkedOnly((v) => !v)}
-                style={[styles.filterChip, { backgroundColor: bookmarkedOnly ? '#38BDF8' : theme.card, borderColor: theme.border }]}
+                style={[styles.filterChip, { backgroundColor: bookmarkedOnly ? '#F59E0B' : theme.card, borderColor: theme.border }]}
               >
                 <Text style={{ color: bookmarkedOnly ? '#FFF' : theme.text, fontWeight: '700', fontSize: 13 }}>Bookmarked Only</Text>
               </TouchableOpacity>
@@ -738,7 +868,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                   setShowFilters(false);
                 }}
               >
-                <Text style={{ color: theme.text, fontWeight: '700' }}>Reset</Text>
+                <Text style={{ color: theme.text, fontWeight: '700' }}>Clear</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.modalBtn, { flex: 2, backgroundColor: theme.primary }]}
@@ -747,10 +877,10 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                   fetchEvents(true);
                 }}
               >
-                <Text style={{ color: '#FFF', fontWeight: '800' }}>Spin Wheel to Matches</Text>
+                <Text style={{ color: '#FFF', fontWeight: '800' }}>Apply & Spin Wheel</Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </LiquidGlassCard>
         </View>
       </Modal>
     </View>
@@ -759,78 +889,46 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  topVignette: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 195,
-    zIndex: 5,
-  },
   topBar: {
-    paddingTop: Platform.OS === 'ios' ? 56 : 42,
-    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'ios' ? 54 : 36,
+    paddingHorizontal: 12,
     zIndex: 30,
-    maxWidth: 740,
+    maxWidth: 780,
     width: '100%',
     alignSelf: 'center',
   },
-  topTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
-  kicker: {
-    fontSize: 9.5,
-    fontWeight: '900',
-    letterSpacing: 1.1,
-    color: '#FDE68A',
-    backgroundColor: 'rgba(15, 23, 42, 0.66)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
-    alignSelf: 'flex-start',
+  topTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6 },
+  titleGlassPill: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'flex-start',
     overflow: 'hidden',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
   },
-  screenTitle: {
-    fontSize: 19,
-    fontWeight: '900',
-    color: '#FFFFFF',
-    textShadowColor: 'rgba(15, 23, 42, 0.72)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 8,
-    marginTop: 2,
-  },
-  pillAction: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8.5, paddingVertical: 6, borderRadius: 999 },
-  iconCircle: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1 },
-  toolBtn: { width: 42, height: 42, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  stripRow: { gap: 8, paddingVertical: 10 },
-  stripChip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, borderWidth: 1 },
-  centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  loadingPill: {
+  kicker: { fontSize: 8.5, fontWeight: '900', letterSpacing: 0.8 },
+  screenTitle: { fontSize: 15.5, fontWeight: '900', marginTop: 1 },
+  iconPill: { width: 34, height: 34, paddingHorizontal: 0, paddingVertical: 0, borderRadius: 17 },
+  searchInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12 },
+  stripRow: { gap: 7, paddingVertical: 4 },
+  sunArcRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 8, gap: 6 },
+  sunArcBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(11, 19, 43, 0.84)',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 999,
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 7,
+    borderRadius: 12,
   },
+  centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   emptyStage: {
     flex: 1,
     justifyContent: 'flex-end',
     alignItems: 'center',
     paddingHorizontal: 20,
-    paddingBottom: 104,
-  },
-  emptyGlassCard: {
-    width: '100%',
-    maxWidth: 380,
-    borderRadius: 26,
-    borderWidth: 1.5,
-    padding: 20,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.25,
-    shadowRadius: 18,
-    elevation: 10,
+    paddingBottom: 108,
   },
   clearBtn: {
     flexDirection: 'row',
@@ -846,62 +944,26 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
     alignItems: 'center',
     position: 'relative',
-    paddingHorizontal: 16,
-    paddingBottom: 92,
-    maxWidth: 740,
+    paddingLeft: 14,
+    paddingRight: 52,
+    paddingBottom: Platform.OS === 'ios' ? 124 : 114,
+    maxWidth: 780,
     width: '100%',
     alignSelf: 'center',
   },
-  hudAnchorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-end',
-    marginRight: 50,
-    marginBottom: 42,
-    maxWidth: 320,
-    width: '78%',
+  // Cleanly anchored below the unobstructed foreground 3D glass capsule with safe clearance from right stepper
+  capsuleHudContainer: {
+    width: '100%',
+    maxWidth: 332,
+    alignSelf: 'center',
   },
-  tetherWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginRight: -2,
-  },
-  tetherNode: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-  },
-  tetherLine: {
-    width: 24,
-    height: 2.5,
-    opacity: 0.85,
-  },
-  glassPodCard: {
-    flex: 1,
-    borderRadius: 24,
-    borderWidth: 1.8,
-    padding: 15,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.30,
-    shadowRadius: 20,
-    elevation: 12,
-  },
-  podGlassSheen: {
-    position: 'absolute',
-    top: -16,
-    left: 20,
-    right: 20,
-    height: 32,
-    borderRadius: 999,
-  },
-  podHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
+  podHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 },
   clubDot: { width: 8, height: 8, borderRadius: 4 },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
   badgeText: { color: '#FFF', fontSize: 10, fontWeight: '900' },
-  podTitle: { fontSize: 17.5, fontWeight: '900', marginBottom: 6 },
+  podTitle: { fontSize: 16.5, fontWeight: '900', marginBottom: 5, lineHeight: 21 },
   podMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3 },
+  occupancyRow: { marginTop: 4, flexDirection: 'row', alignItems: 'center' },
   podFooter: {
     marginTop: 8,
     paddingTop: 8,
@@ -910,10 +972,18 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  pricePill: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 10, backgroundColor: 'rgba(148,163,184,0.18)' },
-  wheelNavControls: { position: 'absolute', right: 12, bottom: 136, gap: 8, alignItems: 'center', zIndex: 30 },
-  wheelStepBtn: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  podCounterPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1 },
+  pricePill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, backgroundColor: 'rgba(148,163,184,0.18)' },
+  boardPodCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  wheelNavControls: { position: 'absolute', right: 8, bottom: Platform.OS === 'ios' ? 156 : 146, gap: 7, alignItems: 'center', zIndex: 30 },
+  wheelStepBtn: { width: 36, height: 36, paddingHorizontal: 0, paddingVertical: 0, borderRadius: 18 },
+  podCounterPill: { paddingHorizontal: 8, paddingVertical: 4, minHeight: 26 },
   swipeHint: {
     position: 'absolute',
     bottom: Platform.OS === 'ios' ? 92 : 84,
@@ -921,17 +991,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(11, 19, 43, 0.80)',
+    backgroundColor: 'rgba(11, 19, 43, 0.78)',
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 999,
     zIndex: 35,
   },
   swipeHintText: { color: '#FEF3C7', fontSize: 10.5, fontWeight: '700' },
-  listCard: { borderRadius: 18, padding: 15, borderWidth: 1 },
   listFooter: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.72)', justifyContent: 'flex-end' },
-  filterSheet: { borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 22, borderTopWidth: 1, maxWidth: 540, width: '100%', alignSelf: 'center' },
+  filterSheetWrap: { width: '100%', maxWidth: 540, alignSelf: 'center', borderBottomLeftRadius: 0, borderBottomRightRadius: 0 },
   filterHeading: { fontSize: 11, fontWeight: '900', letterSpacing: 1, marginTop: 10, marginBottom: 8 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
   filterChip: { paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999, borderWidth: 1 },
