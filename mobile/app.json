@@ -11,7 +11,14 @@
       "supportsTablet": true,
       "bundleIdentifier": "dev.campusline.app",
       "infoPlist": {
-        "NSCameraUsageDescription": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning."
+        "NSCameraUsageDescription": "CampusLine uses your camera for live college ID verification, liveness selfie checks, and event QR ticket scanning.",
+        "NSLocalNetworkUsageDescription": "CampusLine uses your local network to connect to the Expo Dev Client bundler and local campus development server.",
+        "NSMotionUsageDescription": "CampusLine uses motion sensors for subtle 3D scene parallax and holographic Wallet pass reflections.",
+        "NSBonjourServices": [
+          "_expo._tcp",
+          "_bonjour._tcp",
+          "_lnp._tcp"
+        ]
       }
     },
     "android": {
@@ -29,6 +36,8 @@
       "output": "single"
     },
     "plugins": [
+      "expo-dev-client",
+      "./plugins/withCampusLineIOS27SceneLifecycle",
       [
         "expo-camera",
         {
