@@ -12,16 +12,83 @@ const USER_CACHE_KEY = 'campusline_v1_offline_user';
 const WALLET_CACHE_KEY = 'campusline_v1_offline_wallet';
 const FEST_PASSES_CACHE_KEY = 'campusline_v1_offline_fest_passes';
 
-function detectDefaultApiUrl(): string {
-  const envUrl = process.env.EXPO_PUBLIC_API_URL;
-  if (envUrl) return envUrl.replace(/\/$/, '');
+/**
+ * Normalizes an API server URL to its host origin (no trailing slash, no trailing `/api/v1`).
+ * Accepts both `https://campusline-api.onrender.com` and `https://campusline-api.onrender.com/api/v1`
+ * (as well as local dev URLs such as `http://localhost:8001` or `http://192.168.1.10:8001/api/v1`).
+ */
+export function normalizeApiBaseUrl(rawUrl: string): string {
+  let clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  clean = clean.replace(/\/+$/, '');
+  while (/\/api\/v1$/i.test(clean)) {
+    clean = clean.replace(/\/api\/v1$/i, '').replace(/\/+$/, '');
+  }
+  return clean;
+}
+
+export function isProductionBuild(): boolean {
+  if (typeof __DEV__ !== 'undefined') {
+    return !__DEV__;
+  }
+  return process.env.NODE_ENV === 'production';
+}
+
+export function isLocalOrLanApiUrl(url: string): boolean {
+  const normalized = normalizeApiBaseUrl(url);
+  if (!normalized) return false;
+  let host = '';
+  try {
+    host = new URL(normalized).hostname.toLowerCase();
+  } catch {
+    const match = normalized.match(/^[a-z]+:\/\/(\[[^\]]+\]|[^/:?#]+)/i);
+    host = (match?.[1] || '').toLowerCase();
+  }
+  if (!host) return false;
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/**
+ * Prevents stale localhost, Android emulator, or LAN-IP overrides stored in AsyncStorage
+ * from hijacking a production build configured with a deployed HTTPS `EXPO_PUBLIC_API_URL`.
+ */
+export function shouldIgnoreSavedOverride(
+  savedUrl: string,
+  options?: { isProd?: boolean; envUrl?: string }
+): boolean {
+  const cleanSaved = normalizeApiBaseUrl(savedUrl);
+  if (!cleanSaved) return true;
+  const prod = options?.isProd ?? isProductionBuild();
+  const rawEnv = options?.envUrl !== undefined ? options.envUrl : process.env.EXPO_PUBLIC_API_URL || '';
+  const cleanEnv = normalizeApiBaseUrl(rawEnv);
+  const hasRemoteHttpsEnv = Boolean(
+    cleanEnv && /^https:\/\//i.test(cleanEnv) && !isLocalOrLanApiUrl(cleanEnv)
+  );
+  return prod && hasRemoteHttpsEnv && isLocalOrLanApiUrl(cleanSaved);
+}
+
+export function detectDefaultApiUrl(): string {
+  const envUrl = normalizeApiBaseUrl(process.env.EXPO_PUBLIC_API_URL || '');
+  if (envUrl) return envUrl;
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     const host = window.location.hostname || 'localhost';
     const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
     if (window.location.port === '8000' || window.location.port === '8001') {
-      return `${proto}//${window.location.host}`;
+      return normalizeApiBaseUrl(`${proto}//${window.location.host}`);
     }
-    return `${proto}//${host}:8001`;
+    return normalizeApiBaseUrl(`${proto}//${host}:8001`);
   }
   // Android emulator uses 10.0.2.2; physical phones configure laptop LAN IP on Login/Settings
   return Platform.OS === 'android' ? 'http://10.0.2.2:8001' : 'http://localhost:8001';
@@ -30,18 +97,45 @@ function detectDefaultApiUrl(): string {
 let cachedApiBaseUrl = detectDefaultApiUrl();
 
 export async function loadSavedApiUrl(): Promise<string> {
+  const defaultUrl = detectDefaultApiUrl();
+  cachedApiBaseUrl = defaultUrl;
   try {
     const saved = await AsyncStorage.getItem(API_URL_KEY);
-    if (saved) cachedApiBaseUrl = saved.replace(/\/$/, '');
+    if (saved) {
+      const cleanSaved = normalizeApiBaseUrl(saved);
+      if (shouldIgnoreSavedOverride(cleanSaved)) {
+        await AsyncStorage.removeItem(API_URL_KEY);
+      } else if (cleanSaved) {
+        cachedApiBaseUrl = cleanSaved;
+      }
+    }
   } catch {}
   return cachedApiBaseUrl;
 }
 
 export async function saveApiUrl(url: string): Promise<string> {
-  const clean = url.trim().replace(/\/$/, '');
-  cachedApiBaseUrl = clean || detectDefaultApiUrl();
+  const clean = normalizeApiBaseUrl(url);
+  if (!clean) {
+    return resetApiUrl();
+  }
+  if (shouldIgnoreSavedOverride(clean)) {
+    cachedApiBaseUrl = detectDefaultApiUrl();
+    try {
+      await AsyncStorage.removeItem(API_URL_KEY);
+    } catch {}
+    return cachedApiBaseUrl;
+  }
+  cachedApiBaseUrl = clean;
   try {
     await AsyncStorage.setItem(API_URL_KEY, cachedApiBaseUrl);
+  } catch {}
+  return cachedApiBaseUrl;
+}
+
+export async function resetApiUrl(): Promise<string> {
+  cachedApiBaseUrl = detectDefaultApiUrl();
+  try {
+    await AsyncStorage.removeItem(API_URL_KEY);
   } catch {}
   return cachedApiBaseUrl;
 }
@@ -51,19 +145,30 @@ export function getApiBaseUrl(): string {
 }
 
 export function getWsBaseUrl(): string {
-  return getApiBaseUrl().replace(/^https:/, 'wss:').replace(/^http:/, 'ws:');
+  return getApiBaseUrl().replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
 }
 
 /**
  * Normalizes any endpoint path to Backend V1's `/api/v1` mount point while preserving
- * root health probes (`/healthz`, `/readyz`) and already-prefixed `/api/v1/...` paths.
+ * root health probes (`/healthz`, `/readyz`) and preventing duplicate `/api/v1` prefixes.
  */
 export function resolveV1Path(path: string): string {
   if (!path) return API_V1_PREFIX;
-  if (path === '/healthz' || path === '/readyz' || path.startsWith(`${API_V1_PREFIX}/`) || path === API_V1_PREFIX) {
-    return path;
+  let normalized = path.trim();
+  if (!normalized) return API_V1_PREFIX;
+  if (!normalized.startsWith('/')) normalized = `/${normalized}`;
+  while (/^\/api\/v1(\/|$|\?)/i.test(normalized)) {
+    normalized = normalized.replace(/^\/api\/v1/i, '') || '/';
   }
-  const normalized = path.startsWith('/') ? path : `/${path}`;
+  if (
+    normalized === '/healthz' ||
+    normalized.startsWith('/healthz?') ||
+    normalized === '/readyz' ||
+    normalized.startsWith('/readyz?')
+  ) {
+    return normalized;
+  }
+  if (normalized === '/') return API_V1_PREFIX;
   return `${API_V1_PREFIX}${normalized}`;
 }
 

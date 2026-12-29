@@ -30,7 +30,7 @@ type AuthMode = 'login' | 'register' | 'verify' | 'activate' | 'forgot' | 'reset
 
 export const AuthScreen: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
-  const { login, completeSession, apiBaseUrl, updateApiBaseUrl } = useAuth();
+  const { login, completeSession, apiBaseUrl, updateApiBaseUrl, resetApiBaseUrl } = useAuth();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [accountType, setAccountType] = useState<'student' | 'faculty'>('student');
@@ -251,7 +251,8 @@ export const AuthScreen: React.FC = () => {
   const handleTestServer = async () => {
     setHealthResult('Checking...');
     try {
-      await updateApiBaseUrl(serverDraft);
+      const saved = await updateApiBaseUrl(serverDraft);
+      setServerDraft(saved);
       const h = await authApi.checkHealth();
       setHealthResult(`Connected (${h?.status || 'ok'})`);
       const list = await authApi.getPublicDomains().catch(() => []);
@@ -259,6 +260,12 @@ export const AuthScreen: React.FC = () => {
     } catch (e: any) {
       setHealthResult(`Unreachable: ${e.message}`);
     }
+  };
+
+  const handleResetServer = async () => {
+    const def = await resetApiBaseUrl();
+    setServerDraft(def);
+    setHealthResult(`Reset to default (${def})`);
   };
 
   const authSceneRef = useRef<LondonEyeSharedState>({
@@ -770,14 +777,15 @@ export const AuthScreen: React.FC = () => {
               Backend V1 API Server URL
             </Text>
             <Text style={{ fontSize: 12, color: theme.textMuted, marginBottom: 12 }}>
-              All endpoints automatically target `/api/v1` under this host (e.g. `http://192.168.1.10:8001`).
+              Enter the deployed HTTPS API URL (e.g. `https://campusline-api.onrender.com/api/v1`) or a local development server URL. Both root and `/api/v1` URLs are normalized automatically.
             </Text>
             <TextInput
               value={serverDraft}
               onChangeText={setServerDraft}
-              placeholder="http://localhost:8001"
+              placeholder="https://campusline-api.onrender.com/api/v1"
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
+              autoCorrect={false}
               style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card, marginBottom: 10 }]}
             />
             {healthResult ? (
@@ -785,7 +793,10 @@ export const AuthScreen: React.FC = () => {
                 style={{
                   fontSize: 12,
                   fontWeight: '700',
-                  color: healthResult.startsWith('Connected') ? '#10B981' : '#EF4444',
+                  color:
+                    healthResult.startsWith('Connected') || healthResult.startsWith('Reset')
+                      ? '#10B981'
+                      : '#EF4444',
                   marginBottom: 10,
                 }}
               >
@@ -801,7 +812,8 @@ export const AuthScreen: React.FC = () => {
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={async () => {
-                  await updateApiBaseUrl(serverDraft);
+                  const saved = await updateApiBaseUrl(serverDraft);
+                  setServerDraft(saved);
                   setShowServerModal(false);
                 }}
                 style={[styles.primaryBtn, { flex: 1, backgroundColor: theme.primary }]}
@@ -809,9 +821,14 @@ export const AuthScreen: React.FC = () => {
                 <Text style={styles.primaryBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
-            <TouchableOpacity onPress={() => setShowServerModal(false)} style={{ alignSelf: 'center', marginTop: 10 }}>
-              <Text style={{ color: theme.textMuted, fontWeight: '700' }}>Close</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+              <TouchableOpacity onPress={handleResetServer}>
+                <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 13 }}>Reset to Default</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => setShowServerModal(false)}>
+                <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 13 }}>Close</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>

@@ -4,11 +4,13 @@ import {
   cacheUserSummary,
   clearCachedUserSummary,
   clearTokens,
+  detectDefaultApiUrl,
   getAccessToken,
   getApiBaseUrl,
   loadCachedUserSummary,
   loadSavedApiUrl,
   registerSessionHooks,
+  resetApiUrl,
   saveApiUrl,
   storeTokens,
 } from '../api/http';
@@ -22,7 +24,8 @@ interface AuthContextValue {
   loading: boolean;
   offlineMode: boolean;
   apiBaseUrl: string;
-  updateApiBaseUrl: (url: string) => Promise<void>;
+  updateApiBaseUrl: (url: string) => Promise<string>;
+  resetApiBaseUrl: () => Promise<string>;
   login: (email: string, password: string) => Promise<UserOut>;
   completeSession: (accessToken: string, refreshToken: string, user: UserOut) => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -33,8 +36,9 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: true,
   offlineMode: false,
-  apiBaseUrl: 'http://localhost:8001',
-  updateApiBaseUrl: async () => {},
+  apiBaseUrl: detectDefaultApiUrl(),
+  updateApiBaseUrl: async () => detectDefaultApiUrl(),
+  resetApiBaseUrl: async () => detectDefaultApiUrl(),
   login: async () => {
     throw new Error('AuthProvider missing');
   },
@@ -112,9 +116,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     })();
   }, [refreshUser]);
 
-  const updateApiBaseUrl = async (url: string) => {
+  const updateApiBaseUrl = async (url: string): Promise<string> => {
     const saved = await saveApiUrl(url);
     setApiBaseUrl(saved);
+    return saved;
+  };
+
+  const resetApiBaseUrl = async (): Promise<string> => {
+    const def = await resetApiUrl();
+    setApiBaseUrl(def);
+    return def;
   };
 
   const completeSession = async (accessToken: string, refreshToken: string, u: UserOut) => {
@@ -145,6 +156,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         offlineMode,
         apiBaseUrl,
         updateApiBaseUrl,
+        resetApiBaseUrl,
         login,
         completeSession,
         refreshUser,
