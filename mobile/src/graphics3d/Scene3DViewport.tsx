@@ -130,13 +130,22 @@ export const Scene3DViewport: React.FC<Props> = ({
     ctx.quality = isSoftGl ? 'low' : profile;
 
     setGlobalTextureAnisotropy(nextCfg.anisotropy);
-    postProcRef.current?.updateConfig(nextCfg);
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      postProcRef.current?.updateConfig(nextCfg);
       const dpr = isSoftGl ? 0.75 : Math.min(window.devicePixelRatio || 1, nextCfg.maxDpr);
       ctx.renderer.setPixelRatio(dpr);
       ctx.renderer.setSize(ctx.width, ctx.height, false);
       ctx.renderer.shadowMap.enabled = nextCfg.enableRealtimeShadows;
+    } else if (profile === 'ultra') {
+      if (!postProcRef.current) {
+        postProcRef.current = new CinematicPostProcessor(ctx.renderer, ctx.width, ctx.height, nextCfg);
+      } else {
+        postProcRef.current.updateConfig(nextCfg);
+      }
+    } else if (postProcRef.current) {
+      postProcRef.current.dispose();
+      postProcRef.current = null;
     }
 
     try {
@@ -555,9 +564,12 @@ export const Scene3DViewport: React.FC<Props> = ({
     renderer.shadowMap.enabled = false;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // RGBA8-safe post-processor probes framebuffer completeness on native Metal / Android OpenGL ES 3.0 automatically
-    const postProc = new CinematicPostProcessor(renderer, w, h, profileConfig);
-    postProcRef.current = postProc;
+    // I1-D3: Allocate offscreen RGBA8 post-processing FBOs on native ONLY in ULTRA mode
+    // so native HIGH mode keeps zero unused GPU FBO memory while toggling ULTRA allocates lazily.
+    postProcRef.current =
+      activeProfile === 'ultra'
+        ? new CinematicPostProcessor(renderer, w, h, profileConfig)
+        : null;
 
     record3DDiagnostic(sceneId, {
       stage: 'renderer_ready',
@@ -596,7 +608,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       camera.aspect = nextW / nextH;
       camera.updateProjectionMatrix();
       renderer.setSize(nextW, nextH, false);
-      postProc.setSize(nextW, nextH);
+      postProcRef.current?.setSize(nextW, nextH);
       controller.onResize?.(nextW, nextH, ctx);
     };
     nativeSyncSizeRef.current = syncNativeSize;
@@ -605,7 +617,7 @@ export const Scene3DViewport: React.FC<Props> = ({
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       nativeSyncSizeRef.current = null;
-      postProc.dispose();
+      postProcRef.current?.dispose();
       postProcRef.current = null;
       controller.dispose?.();
       renderer.dispose();
@@ -664,8 +676,9 @@ export const Scene3DViewport: React.FC<Props> = ({
 
       try {
         controller.update(dt, elapsed, ctx);
-        if (postProc.isActive() && ctx.graphicsProfile === 'ultra') {
-          postProc.render(scene, camera, {
+        const activePostProc = postProcRef.current;
+        if (activePostProc?.isActive() && ctx.graphicsProfile === 'ultra') {
+          activePostProc.render(scene, camera, {
             elapsed,
             mood: ctx.mood,
             dofFocus: ctx.profileConfig.enableDof ? ctx.dofFocus : 0,

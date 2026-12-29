@@ -65,6 +65,8 @@ export function createParachuteSequenceController(
 
   const camPos = new THREE.Vector3();
   const camLook = new THREE.Vector3();
+  const camTargetPos = new THREE.Vector3();
+  const camTargetLook = new THREE.Vector3();
 
   const playClip = (name: string, fade = 0.14, loop = false) => {
     const next = actions[name];
@@ -387,8 +389,10 @@ export function createParachuteSequenceController(
         const targetX = x + THREE.MathUtils.lerp(3.2, 0.25, easedDrop);
         const targetY = y + THREE.MathUtils.lerp(1.4, 2.0, easedDrop);
         const targetZ = z + THREE.MathUtils.lerp(6.4, 5.2, easedDrop);
-        camPos.lerp(new THREE.Vector3(targetX, targetY, targetZ), Math.min(1, dt * 6.5));
-        camLook.lerp(new THREE.Vector3(x, y + 1.15, z), Math.min(1, dt * 7.5));
+        camTargetPos.set(targetX, targetY, targetZ);
+        camTargetLook.set(x, y + 1.15, z);
+        camPos.lerp(camTargetPos, Math.min(1, dt * 6.5));
+        camLook.lerp(camTargetLook, Math.min(1, dt * 7.5));
         ctx.camera.position.copy(camPos);
         ctx.camera.lookAt(camLook);
       }
