@@ -806,7 +806,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                   {clubInvites.filter((i) => i.status === 'pending').map((inv) => (
                     <View key={inv.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, borderTopWidth: 1, borderColor: theme.border }}>
                       <Text style={{ color: theme.textMuted, fontSize: 12, flex: 1 }}>
-                        Pending: {inv.to_user_name || inv.to_user_id.slice(0, 8)} → {inv.custom_title || inv.role}
+                        Pending: {inv.to_user_name || (inv.to_user_id || inv.id || '').slice(0, 8)} → {inv.custom_title || inv.role}
                       </Text>
                       <TouchableOpacity
                         onPress={async () => {

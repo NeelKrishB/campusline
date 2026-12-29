@@ -317,11 +317,12 @@ export interface ClubRoleInvitationOut {
   id: string;
   club_id: string;
   club_name?: string | null;
-  to_user_id: string;
+  to_user_id?: string;
   to_user_name?: string | null;
   to_user_email?: string | null;
   from_user_id?: string | null;
   from_user_name?: string | null;
+  from_name?: string | null;
   role: AppointableClubRole;
   custom_title: string | null;
   note: string | null;
@@ -556,6 +557,76 @@ export interface AdminEventOverviewOut {
   refunded_registrations: number;
   total_registration_records: number;
   total_registrations: number;
+}
+
+export interface FacultyCoordinatedClubOut {
+  id: string;
+  name: string;
+  category: string;
+  roles: string[];
+  event_count: number;
+  upcoming_event_count: number;
+  confirmed_registrations: number;
+}
+
+export interface FacultyActivityTotalsOut {
+  clubs_count: number;
+  events_count: number;
+  upcoming_events_count: number;
+  fests_count: number;
+  confirmed_registrations: number;
+  pending_payment_registrations: number;
+  waitlist_offered_registrations: number;
+  waitlisted_registrations: number;
+  cancelled_registrations: number;
+  refunded_registrations: number;
+  attended_count: number;
+  total_registration_records: number;
+}
+
+export interface FacultyOverviewEventOut {
+  id: string;
+  title: string;
+  category: string;
+  club_id: string;
+  club_name: string;
+  venue: string;
+  start_at: string;
+  end_at: string;
+  is_upcoming: boolean;
+  is_published: boolean;
+  is_paid: boolean;
+  capacity: number;
+  confirmed_registrations: number;
+  attended_count: number;
+  pending_payment_registrations: number;
+  waitlist_offered_registrations: number;
+  waitlisted_registrations: number;
+  cancelled_registrations: number;
+  refunded_registrations: number;
+  total_registration_records: number;
+}
+
+export interface FacultyOverviewFestOut {
+  id: string;
+  name: string;
+  start_at: string;
+  end_at: string;
+  reg_close_at: string | null;
+  is_upcoming: boolean;
+  is_published: boolean;
+  sub_event_count: number;
+  pass_confirmed: number;
+  pass_pending_payment: number;
+  pass_cancelled: number;
+  pass_refunded: number;
+}
+
+export interface FacultyActivityOverviewOut {
+  coordinated_clubs: FacultyCoordinatedClubOut[];
+  totals: FacultyActivityTotalsOut;
+  events: FacultyOverviewEventOut[];
+  fests: FacultyOverviewFestOut[];
 }
 
 export interface AttendanceSessionOut {

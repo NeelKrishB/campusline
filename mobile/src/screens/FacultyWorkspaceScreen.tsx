@@ -11,61 +11,65 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { ApiError, formatCollegeTime, getUserTimezone } from '../api/http';
 import { clubsApi } from '../api/services/clubsApi';
-import { eventsApi } from '../api/services/eventsApi';
-import type { ClubHandoverOut, ClubRoleInvitationOut } from '../api/types';
+import { eventsApi, normalizeFacultyActivityOverview } from '../api/services/eventsApi';
+import type {
+  ClubHandoverOut,
+  ClubRoleInvitationOut,
+  FacultyActivityOverviewOut,
+} from '../api/types';
 import { LiquidGlassCard } from '../components/LiquidGlass';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import { useTheme } from '../theme/ThemeContext';
 
-interface FacultyOverviewData {
-  clubs: Array<{
-    id: string;
-    name: string;
-    roles: string[];
-    event_count: number;
-    upcoming_event_count: number;
-    confirmed_registrations: number;
-  }>;
-  totals: {
-    clubs_count: number;
-    events_count: number;
-    upcoming_events_count: number;
-    fests_count: number;
-    confirmed_registrations: number;
-    pending_payment_registrations: number;
-    waitlist_offered_registrations: number;
-    waitlisted_registrations: number;
-    cancelled_registrations: number;
-    refunded_registrations: number;
-    attended_count: number;
-    total_registration_records: number;
+export interface FacultyErrorState {
+  title: string;
+  message: string;
+  kind: 'auth' | 'forbidden' | 'server' | 'offline' | 'error';
+}
+
+export function formatFacultyWorkspaceError(e: unknown): FacultyErrorState {
+  if (e instanceof ApiError) {
+    if (e.isNetworkError || e.status === 0) {
+      return {
+        kind: 'offline',
+        title: 'Offline',
+        message: 'You appear to be offline. Connect to the internet to load your Faculty Workspace.',
+      };
+    }
+    if (e.status === 401) {
+      return {
+        kind: 'auth',
+        title: 'Session Expired',
+        message: 'Your session has expired. Please sign in again to access your Faculty Workspace.',
+      };
+    }
+    if (e.status === 403) {
+      return {
+        kind: 'forbidden',
+        title: 'Access Restricted',
+        message: e.message || 'You do not have permission to view the Faculty Workspace.',
+      };
+    }
+    if (e.status >= 500) {
+      return {
+        kind: 'server',
+        title: 'Server Error',
+        message: `The server returned an error (HTTP ${e.status}) while loading Faculty Workspace. Please try again shortly.`,
+      };
+    }
+    return {
+      kind: 'error',
+      title: 'Unable to Load Workspace',
+      message: e.message || 'Could not load Faculty Workspace.',
+    };
+  }
+  const msg = e instanceof Error ? e.message : '';
+  return {
+    kind: 'error',
+    title: 'Unable to Load Workspace',
+    message: msg || 'Could not load Faculty Workspace.',
   };
-  events: Array<{
-    id: string;
-    title: string;
-    category: string;
-    club_id: string;
-    club_name: string;
-    venue: string;
-    start_at: string;
-    end_at: string;
-    is_upcoming: boolean;
-    is_published: boolean;
-    is_paid: boolean;
-    capacity: number;
-    confirmed_registrations: number;
-    attended_count: number;
-    waitlisted_registrations: number;
-  }>;
-  fests: Array<{
-    id: string;
-    name: string;
-    start_at: string;
-    end_at: string;
-    is_upcoming: boolean;
-    sub_event_count: number;
-  }>;
 }
 
 interface Props {
@@ -78,7 +82,7 @@ interface Props {
 
 /**
  * 2D Liquid Glass Faculty Workspace (replaces Wallet tab for `faculty` role, matching Backend V1
- * `GET /api/v1/events/faculty/overview` aggregate-count club activity design).
+ * `GET /api/v1/events/faculty/activity-overview` aggregate-count club activity design).
  * Strictly scoped to the faculty member's coordinated/advised clubs; zero revenue or PII leakage.
  */
 export const FacultyWorkspaceScreen: React.FC<Props> = ({
@@ -93,40 +97,97 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
   const { domainTicks, refreshResponsibilities } = useSync();
   const tz = getUserTimezone(user);
 
-  const [overview, setOverview] = useState<FacultyOverviewData | null>(null);
+  const [overview, setOverview] = useState<FacultyActivityOverviewOut | null>(null);
   const [roleInvites, setRoleInvites] = useState<ClubRoleInvitationOut[]>([]);
   const [handovers, setHandovers] = useState<ClubHandoverOut[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [error, setError] = useState<FacultyErrorState | null>(null);
+  const [banner, setBanner] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const isAuthorizedRole = Boolean(user && (user.role === 'faculty' || user.role === 'college_admin'));
 
   const load = useCallback(async () => {
-    if (!user || (user.role !== 'faculty' && user.role !== 'college_admin')) return;
+    if (!user || (user.role !== 'faculty' && user.role !== 'college_admin')) {
+      setOverview(null);
+      setRoleInvites([]);
+      setHandovers([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const [ov, invs, hos] = await Promise.all([
+      const [rawOverview, rawInvites, rawHandovers] = await Promise.all([
         eventsApi.getFacultyActivityOverview(),
         clubsApi.listMyRoleInvitations().catch(() => [] as ClubRoleInvitationOut[]),
         clubsApi.listIncomingHandovers().catch(() => [] as ClubHandoverOut[]),
       ]);
-      setOverview(ov);
-      setRoleInvites(invs.filter((i) => i.status === 'pending'));
-      setHandovers(hos.filter((h) => h.status === 'pending'));
-    } catch (e: any) {
-      setError(
-        e instanceof ApiError && e.isNetworkError
-          ? 'You appear to be offline. Connect to load your Faculty Workspace.'
-          : e?.message || 'Could not load Faculty Workspace.'
+      const normalized = normalizeFacultyActivityOverview(rawOverview);
+      setOverview(normalized);
+      setRoleInvites(
+        Array.isArray(rawInvites) ? rawInvites.filter((i) => i && i.status === 'pending') : []
       );
+      setHandovers(
+        Array.isArray(rawHandovers) ? rawHandovers.filter((h) => h && h.status === 'pending') : []
+      );
+    } catch (e: unknown) {
+      setError(formatFacultyWorkspaceError(e));
     } finally {
       setLoading(false);
     }
   }, [user]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load, refreshTick, domainTicks.events, domainTicks.clubs, domainTicks.responsibilities]);
+
+  const handleRoleInvitationDecision = async (
+    inviteId: string,
+    decision: 'accepted' | 'declined'
+  ) => {
+    setBusyActionId(inviteId);
+    setBanner(null);
+    try {
+      await clubsApi.respondRoleInvitation(inviteId, decision);
+      setBanner({
+        kind: 'ok',
+        text: decision === 'accepted' ? 'Role invitation accepted!' : 'Role invitation declined.',
+      });
+      await Promise.all([load(), ...(decision === 'accepted' ? [refreshResponsibilities()] : [])]);
+    } catch (e: unknown) {
+      const formatted = formatFacultyWorkspaceError(e);
+      setBanner({ kind: 'error', text: formatted.message });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleHandoverDecision = async (
+    clubId: string,
+    handoverId: string,
+    decision: 'accepted' | 'declined'
+  ) => {
+    setBusyActionId(handoverId);
+    setBanner(null);
+    try {
+      await clubsApi.respondHandover(clubId, handoverId, decision);
+      setBanner({
+        kind: 'ok',
+        text: decision === 'accepted' ? 'Handover accepted!' : 'Handover declined.',
+      });
+      await Promise.all([load(), ...(decision === 'accepted' ? [refreshResponsibilities()] : [])]);
+    } catch (e: unknown) {
+      const formatted = formatFacultyWorkspaceError(e);
+      setBanner({ kind: 'error', text: formatted.message });
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const coordinatedClubs = Array.isArray(overview?.coordinated_clubs) ? overview.coordinated_clubs : [];
+  const managedEvents = Array.isArray(overview?.events) ? overview.events : [];
+  const publishedFests = Array.isArray(overview?.fests) ? overview.fests : [];
 
   return (
     <ScrollView
@@ -150,9 +211,12 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
             <Text style={{ color: '#7C3AED', fontWeight: '900', fontSize: 12 }}>Fests</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            disabled={offlineMode}
+            disabled={offlineMode || !isAuthorizedRole}
             onPress={() => onOpenCreateEvent()}
-            style={[styles.pillBtn, { backgroundColor: theme.primary }]}
+            style={[
+              styles.pillBtn,
+              { backgroundColor: theme.primary, opacity: offlineMode || !isAuthorizedRole ? 0.55 : 1 },
+            ]}
           >
             <Ionicons name="add" size={16} color="#FFF" />
             <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 12 }}>Event</Text>
@@ -161,82 +225,135 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
       </View>
 
       {banner && (
-        <View style={[styles.msgBox, { borderColor: '#059669', backgroundColor: 'rgba(5,150,105,0.12)' }]}>
-          <Text style={{ color: theme.success, fontWeight: '800', fontSize: 12.5 }}>{banner}</Text>
+        <View
+          style={[
+            styles.msgBox,
+            {
+              borderColor: banner.kind === 'error' ? theme.danger : '#059669',
+              backgroundColor:
+                banner.kind === 'error' ? 'rgba(220,38,38,0.12)' : 'rgba(5,150,105,0.12)',
+            },
+          ]}
+        >
+          <Text
+            style={{
+              color: banner.kind === 'error' ? theme.danger : theme.success,
+              fontWeight: '800',
+              fontSize: 12.5,
+            }}
+          >
+            {banner.text}
+          </Text>
         </View>
       )}
 
       {error && (
-        <LiquidGlassCard isDark={theme.isDark} radius={18} contentStyle={{ padding: 14, gap: 6 }}>
-          <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 13 }}>{error}</Text>
-          <TouchableOpacity onPress={load}>
-            <Text style={{ color: theme.primary, fontWeight: '900' }}>Retry</Text>
+        <LiquidGlassCard
+          isDark={theme.isDark}
+          radius={18}
+          accentBorder={theme.danger}
+          contentStyle={{ padding: 15, gap: 8 }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Ionicons
+              name={
+                error.kind === 'offline'
+                  ? 'cloud-offline-outline'
+                  : error.kind === 'auth' || error.kind === 'forbidden'
+                  ? 'lock-closed-outline'
+                  : 'alert-circle-outline'
+              }
+              size={18}
+              color={theme.danger}
+            />
+            <Text style={{ color: theme.danger, fontWeight: '900', fontSize: 14 }}>{error.title}</Text>
+          </View>
+          <Text style={{ color: theme.text, fontSize: 12.5, lineHeight: 18 }}>{error.message}</Text>
+          <TouchableOpacity onPress={() => void load()} style={{ alignSelf: 'flex-start', paddingTop: 2 }}>
+            <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13 }}>Retry</Text>
           </TouchableOpacity>
         </LiquidGlassCard>
       )}
 
       {/* Pending Role Invitations & Handovers */}
-      {roleInvites.map((inv) => (
-        <LiquidGlassCard key={inv.id} isDark={theme.isDark} radius={18} accentBorder="#38BDF8" contentStyle={{ padding: 14, gap: 8 }}>
-          <Text style={{ fontWeight: '900', color: theme.text }}>
-            Club Role Invitation: {inv.club_name || 'Club'} ({inv.custom_title || inv.role.replace(/_/g, ' ')})
-          </Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity
-              onPress={async () => {
-                await clubsApi.respondRoleInvitation(inv.id, 'accepted');
-                setBanner('Role invitation accepted!');
-                await Promise.all([load(), refreshResponsibilities()]);
-              }}
-              style={[styles.miniBtn, { backgroundColor: '#059669' }]}
-            >
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={async () => {
-                await clubsApi.respondRoleInvitation(inv.id, 'declined');
-                setBanner('Role invitation declined.');
-                await load();
-              }}
-              style={[styles.miniBtn, { backgroundColor: '#DC2626' }]}
-            >
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Decline</Text>
-            </TouchableOpacity>
-          </View>
-        </LiquidGlassCard>
-      ))}
+      {roleInvites.map((inv) => {
+        const isBusy = busyActionId === inv.id;
+        const roleLabel = inv.custom_title || String(inv.role || 'club_role').replace(/_/g, ' ');
+        return (
+          <LiquidGlassCard
+            key={inv.id}
+            isDark={theme.isDark}
+            radius={18}
+            accentBorder="#38BDF8"
+            contentStyle={{ padding: 14, gap: 8 }}
+          >
+            <Text style={{ fontWeight: '900', color: theme.text }}>
+              Club Role Invitation: {inv.club_name || 'Club'} ({roleLabel})
+            </Text>
+            {inv.from_name ? (
+              <Text style={{ fontSize: 11.5, color: theme.textMuted }}>Invited by {inv.from_name}</Text>
+            ) : null}
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                disabled={isBusy}
+                onPress={() => void handleRoleInvitationDecision(inv.id, 'accepted')}
+                style={[styles.miniBtn, { backgroundColor: '#059669', opacity: isBusy ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={isBusy}
+                onPress={() => void handleRoleInvitationDecision(inv.id, 'declined')}
+                style={[styles.miniBtn, { backgroundColor: '#DC2626', opacity: isBusy ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Decline</Text>
+              </TouchableOpacity>
+            </View>
+          </LiquidGlassCard>
+        );
+      })}
 
-      {handovers.map((h) => (
-        <LiquidGlassCard key={h.id} isDark={theme.isDark} radius={18} accentBorder="#F59E0B" contentStyle={{ padding: 14, gap: 8 }}>
-          <Text style={{ fontWeight: '900', color: theme.text }}>
-            Coordinator Handover: {h.club_name || 'Club'}
-          </Text>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity
-              onPress={async () => {
-                await clubsApi.respondHandover(h.club_id, h.id, 'accepted');
-                setBanner('Handover accepted!');
-                await Promise.all([load(), refreshResponsibilities()]);
-              }}
-              style={[styles.miniBtn, { backgroundColor: '#059669' }]}
-            >
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={async () => {
-                await clubsApi.respondHandover(h.club_id, h.id, 'declined');
-                setBanner('Handover declined.');
-                await load();
-              }}
-              style={[styles.miniBtn, { backgroundColor: '#DC2626' }]}
-            >
-              <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Decline</Text>
-            </TouchableOpacity>
-          </View>
-        </LiquidGlassCard>
-      ))}
+      {handovers.map((h) => {
+        const isBusy = busyActionId === h.id;
+        return (
+          <LiquidGlassCard
+            key={h.id}
+            isDark={theme.isDark}
+            radius={18}
+            accentBorder="#F59E0B"
+            contentStyle={{ padding: 14, gap: 8 }}
+          >
+            <Text style={{ fontWeight: '900', color: theme.text }}>
+              Coordinator Handover: {h.club_name || 'Club'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                disabled={isBusy}
+                onPress={() => void handleHandoverDecision(h.club_id, h.id, 'accepted')}
+                style={[styles.miniBtn, { backgroundColor: '#059669', opacity: isBusy ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={isBusy}
+                onPress={() => void handleHandoverDecision(h.club_id, h.id, 'declined')}
+                style={[styles.miniBtn, { backgroundColor: '#DC2626', opacity: isBusy ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Decline</Text>
+              </TouchableOpacity>
+            </View>
+          </LiquidGlassCard>
+        );
+      })}
 
-      {loading && !overview ? (
+      {!isAuthorizedRole ? (
+        <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 18, gap: 6 }}>
+          <Text style={[styles.secHead, { color: theme.text }]}>Faculty Access Only</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+            The Faculty Workspace is only available to verified faculty and college administrator accounts.
+          </Text>
+        </LiquidGlassCard>
+      ) : loading && !overview ? (
         <ActivityIndicator size="large" color={theme.primary} style={{ marginTop: 32 }} />
       ) : overview ? (
         <>
@@ -248,56 +365,71 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
               { l: 'Confirmed', v: overview.totals.confirmed_registrations, c: '#059669' },
               { l: 'Attended', v: overview.totals.attended_count, c: '#0EA5E9' },
             ].map((k) => (
-              <LiquidGlassCard key={k.l} isDark={theme.isDark} radius={18} style={{ flex: 1, minWidth: 135 }} contentStyle={{ padding: 13 }}>
+              <LiquidGlassCard
+                key={k.l}
+                isDark={theme.isDark}
+                radius={18}
+                style={{ flex: 1, minWidth: 135 }}
+                contentStyle={{ padding: 13 }}
+              >
                 <Text style={{ fontSize: 22, fontWeight: '900', color: k.c }}>{k.v}</Text>
                 <Text style={{ fontSize: 11.5, fontWeight: '800', color: theme.textMuted }}>{k.l}</Text>
               </LiquidGlassCard>
             ))}
           </View>
 
-          {/* Coordinated / Advised Clubs */}
+          {/* Coordinated / Advised Clubs (Backend V1 `coordinated_clubs`) */}
           <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 16, gap: 10 }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
               <Text style={[styles.secHead, { color: theme.text }]}>
-                Coordinated &amp; Advised Clubs ({overview.clubs.length})
+                Coordinated &amp; Advised Clubs ({coordinatedClubs.length})
               </Text>
               <TouchableOpacity onPress={onOpenClubs}>
                 <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Open Clubs →</Text>
               </TouchableOpacity>
             </View>
-            {overview.clubs.length === 0 ? (
+            {coordinatedClubs.length === 0 ? (
               <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
                 You are not yet assigned as a faculty coordinator or advisor for any club.
               </Text>
             ) : (
-              overview.clubs.map((c) => (
-                <View key={c.id} style={[styles.rowCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontWeight: '900', color: theme.text, fontSize: 14.5 }}>{c.name}</Text>
-                    <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
-                      {c.roles.map((r) => r.replace(/_/g, ' ')).join(' · ')} · {c.event_count} events · {c.confirmed_registrations} confirmed
-                    </Text>
+              coordinatedClubs.map((c) => {
+                const roles = Array.isArray(c.roles) ? c.roles : [];
+                const canCreateForClub =
+                  roles.includes('faculty_coordinator') || roles.includes('college_admin');
+                return (
+                  <View
+                    key={c.id}
+                    style={[styles.rowCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontWeight: '900', color: theme.text, fontSize: 14.5 }}>{c.name}</Text>
+                      <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
+                        {roles.map((r) => r.replace(/_/g, ' ')).join(' · ') || c.category} · {c.event_count} events ·{' '}
+                        {c.confirmed_registrations} confirmed
+                      </Text>
+                    </View>
+                    {canCreateForClub && !offlineMode && (
+                      <TouchableOpacity
+                        onPress={() => onOpenCreateEvent(c.id)}
+                        style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
+                      >
+                        <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 11.5 }}>+ Event</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
-                  {c.roles.includes('faculty_coordinator') && !offlineMode && (
-                    <TouchableOpacity
-                      onPress={() => onOpenCreateEvent(c.id)}
-                      style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
-                    >
-                      <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 11.5 }}>+ Event</Text>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              ))
+                );
+              })
             )}
           </LiquidGlassCard>
 
           {/* Managed Club Events (Aggregate counts only) */}
           <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 16, gap: 10 }}>
-            <Text style={[styles.secHead, { color: theme.text }]}>Club Events ({overview.events.length})</Text>
-            {overview.events.length === 0 ? (
+            <Text style={[styles.secHead, { color: theme.text }]}>Club Events ({managedEvents.length})</Text>
+            {managedEvents.length === 0 ? (
               <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>No club events scheduled yet.</Text>
             ) : (
-              overview.events.map((ev) => (
+              managedEvents.map((ev) => (
                 <TouchableOpacity
                   key={ev.id}
                   onPress={() => onOpenEvent(ev.id)}
@@ -318,7 +450,50 @@ export const FacultyWorkspaceScreen: React.FC<Props> = ({
               ))
             )}
           </LiquidGlassCard>
+
+          {/* College Published Fests (Aggregate pass counts only, matching Backend V1 `fests`) */}
+          {publishedFests.length > 0 && (
+            <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 16, gap: 10 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={[styles.secHead, { color: theme.text }]}>
+                  Published Fests ({publishedFests.length})
+                </Text>
+                <TouchableOpacity onPress={onOpenFests}>
+                  <Text style={{ color: '#7C3AED', fontWeight: '800', fontSize: 12 }}>Manage Fests →</Text>
+                </TouchableOpacity>
+              </View>
+              {publishedFests.map((f) => (
+                <TouchableOpacity
+                  key={f.id}
+                  onPress={onOpenFests}
+                  style={[styles.rowCard, { borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontWeight: '900', color: theme.text, fontSize: 14 }}>{f.name}</Text>
+                    <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
+                      {formatCollegeTime(f.start_at, tz)} · {f.sub_event_count} sub-events
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#7C3AED', fontWeight: '800', marginTop: 3 }}>
+                      Passes confirmed {f.pass_confirmed}
+                      {f.pass_pending_payment > 0 ? ` · Pending ${f.pass_pending_payment}` : ''}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={theme.textMuted} />
+                </TouchableOpacity>
+              ))}
+            </LiquidGlassCard>
+          )}
         </>
+      ) : !error ? (
+        <LiquidGlassCard isDark={theme.isDark} radius={22} contentStyle={{ padding: 18, gap: 8 }}>
+          <Text style={[styles.secHead, { color: theme.text }]}>No Activity Data Yet</Text>
+          <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+            Pull down or tap refresh to load your coordinated club activity.
+          </Text>
+          <TouchableOpacity onPress={() => void load()} style={{ alignSelf: 'flex-start' }}>
+            <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 13 }}>Refresh</Text>
+          </TouchableOpacity>
+        </LiquidGlassCard>
       ) : null}
     </ScrollView>
   );

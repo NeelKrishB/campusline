@@ -1,4 +1,4 @@
-import { apiRequest, buildQuery, resolveV1Path } from '../http';
+import { ApiError, apiRequest, buildQuery, resolveV1Path } from '../http';
 import {
   appendFileToFormData,
   downloadAuthenticatedFile,
@@ -15,6 +15,7 @@ import type {
   EventOut,
   EventTimeFilter,
   EventUpdateRequest,
+  FacultyActivityOverviewOut,
   RegistrationOut,
   SheetVersionOut,
   TeamOut,
@@ -194,8 +195,10 @@ export const eventsApi = {
   getAnalytics: (eventId: string) =>
     apiRequest<EventAnalyticsOut>(`/events/${encodeURIComponent(eventId)}/analytics`),
 
-  getFacultyActivityOverview: () =>
-    apiRequest<any>('/events/faculty/activity-overview'),
+  getFacultyActivityOverview: async (): Promise<FacultyActivityOverviewOut> => {
+    const raw = await apiRequest<unknown>('/events/faculty/activity-overview');
+    return normalizeFacultyActivityOverview(raw);
+  },
 
   getAdminOverview: () =>
     apiRequest<AdminEventOverviewOut[]>('/events/admin/overview'),
@@ -214,3 +217,108 @@ export const eventsApi = {
   getPosterPath: (eventId: string): string =>
     resolveV1Path(`/events/${encodeURIComponent(eventId)}/poster`),
 };
+
+function toSafeCount(val: unknown): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/**
+ * Validates and normalizes `GET /api/v1/events/faculty/activity-overview` against Backend V1's
+ * exact contract (`coordinated_clubs`, `totals`, `events`, `fests`).
+ * Throws an `ApiError` if the payload is null/non-object so callers surface an error state
+ * rather than crashing React rendering.
+ */
+export function normalizeFacultyActivityOverview(raw: unknown): FacultyActivityOverviewOut {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ApiError(502, 'Unexpected response format from Faculty Activity Overview.');
+  }
+  const data = raw as Record<string, unknown>;
+
+  const rawClubs = Array.isArray(data.coordinated_clubs) ? data.coordinated_clubs : [];
+  const coordinated_clubs: FacultyActivityOverviewOut['coordinated_clubs'] = rawClubs
+    .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
+    .map((c) => ({
+      id: String(c.id ?? ''),
+      name: String(c.name ?? 'Unnamed Club'),
+      category: String(c.category ?? 'General'),
+      roles: Array.isArray(c.roles) ? c.roles.map((r) => String(r)) : [],
+      event_count: toSafeCount(c.event_count),
+      upcoming_event_count: toSafeCount(c.upcoming_event_count),
+      confirmed_registrations: toSafeCount(c.confirmed_registrations),
+    }));
+
+  const rawEvents = Array.isArray(data.events) ? data.events : [];
+  const events: FacultyActivityOverviewOut['events'] = rawEvents
+    .filter((ev): ev is Record<string, unknown> => Boolean(ev && typeof ev === 'object' && !Array.isArray(ev)))
+    .map((ev) => ({
+      id: String(ev.id ?? ''),
+      title: String(ev.title ?? 'Untitled Event'),
+      category: String(ev.category ?? 'General'),
+      club_id: String(ev.club_id ?? ''),
+      club_name: String(ev.club_name ?? 'Club'),
+      venue: String(ev.venue ?? ''),
+      start_at: String(ev.start_at ?? ''),
+      end_at: String(ev.end_at ?? ''),
+      is_upcoming: Boolean(ev.is_upcoming),
+      is_published: Boolean(ev.is_published),
+      is_paid: Boolean(ev.is_paid),
+      capacity: toSafeCount(ev.capacity),
+      confirmed_registrations: toSafeCount(ev.confirmed_registrations),
+      attended_count: toSafeCount(ev.attended_count),
+      pending_payment_registrations: toSafeCount(ev.pending_payment_registrations),
+      waitlist_offered_registrations: toSafeCount(ev.waitlist_offered_registrations),
+      waitlisted_registrations: toSafeCount(ev.waitlisted_registrations),
+      cancelled_registrations: toSafeCount(ev.cancelled_registrations),
+      refunded_registrations: toSafeCount(ev.refunded_registrations),
+      total_registration_records: toSafeCount(ev.total_registration_records),
+    }));
+
+  const rawFests = Array.isArray(data.fests) ? data.fests : [];
+  const fests: FacultyActivityOverviewOut['fests'] = rawFests
+    .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && !Array.isArray(f)))
+    .map((f) => ({
+      id: String(f.id ?? ''),
+      name: String(f.name ?? 'Fest'),
+      start_at: String(f.start_at ?? ''),
+      end_at: String(f.end_at ?? ''),
+      reg_close_at: f.reg_close_at ? String(f.reg_close_at) : null,
+      is_upcoming: Boolean(f.is_upcoming),
+      is_published: Boolean(f.is_published),
+      sub_event_count: toSafeCount(f.sub_event_count),
+      pass_confirmed: toSafeCount(f.pass_confirmed),
+      pass_pending_payment: toSafeCount(f.pass_pending_payment),
+      pass_cancelled: toSafeCount(f.pass_cancelled),
+      pass_refunded: toSafeCount(f.pass_refunded),
+    }));
+
+  const rawTotals =
+    data.totals && typeof data.totals === 'object' && !Array.isArray(data.totals)
+      ? (data.totals as Record<string, unknown>)
+      : {};
+
+  const totals: FacultyActivityOverviewOut['totals'] = {
+    clubs_count: rawTotals.clubs_count !== undefined ? toSafeCount(rawTotals.clubs_count) : coordinated_clubs.length,
+    events_count: rawTotals.events_count !== undefined ? toSafeCount(rawTotals.events_count) : events.length,
+    upcoming_events_count:
+      rawTotals.upcoming_events_count !== undefined
+        ? toSafeCount(rawTotals.upcoming_events_count)
+        : events.filter((e) => e.is_upcoming).length,
+    fests_count: rawTotals.fests_count !== undefined ? toSafeCount(rawTotals.fests_count) : fests.length,
+    confirmed_registrations: toSafeCount(rawTotals.confirmed_registrations),
+    pending_payment_registrations: toSafeCount(rawTotals.pending_payment_registrations),
+    waitlist_offered_registrations: toSafeCount(rawTotals.waitlist_offered_registrations),
+    waitlisted_registrations: toSafeCount(rawTotals.waitlisted_registrations),
+    cancelled_registrations: toSafeCount(rawTotals.cancelled_registrations),
+    refunded_registrations: toSafeCount(rawTotals.refunded_registrations),
+    attended_count: toSafeCount(rawTotals.attended_count),
+    total_registration_records: toSafeCount(rawTotals.total_registration_records),
+  };
+
+  return {
+    coordinated_clubs,
+    totals,
+    events,
+    fests,
+  };
+}
