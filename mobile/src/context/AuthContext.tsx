@@ -1,38 +1,30 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
-  apiRequest,
+  ApiError,
+  cacheUserSummary,
+  clearCachedUserSummary,
   clearTokens,
   getAccessToken,
   getApiBaseUrl,
+  loadCachedUserSummary,
   loadSavedApiUrl,
+  registerSessionHooks,
   saveApiUrl,
   storeTokens,
-} from '../api/client';
+} from '../api/http';
+import { authApi } from '../api/services/authApi';
+import type { UserOut } from '../api/types';
 
-export interface UserSummary {
-  id: string;
-  college_id: string | null;
-  college_name: string | null;
-  college_domain: string | null;
-  college_timezone: string;
-  email: string;
-  role: 'student' | 'faculty_management' | 'founder';
-  name: string;
-  avatar_url?: string | null;
-  is_disabled: boolean;
-  verification_status: 'unverified' | 'pending_review' | 'verified' | 'rejected' | 'retake_required';
-  verification_note?: string | null;
-  student_profile?: any;
-  faculty_profile?: any;
-}
+export type { UserOut };
 
 interface AuthContextValue {
-  user: UserSummary | null;
+  user: UserOut | null;
   loading: boolean;
+  offlineMode: boolean;
   apiBaseUrl: string;
   updateApiBaseUrl: (url: string) => Promise<void>;
-  login: (email: string, password: string) => Promise<UserSummary>;
-  completeSession: (accessToken: string, refreshToken: string, user: UserSummary) => Promise<void>;
+  login: (email: string, password: string) => Promise<UserOut>;
+  completeSession: (accessToken: string, refreshToken: string, user: UserOut) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -40,7 +32,8 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: true,
-  apiBaseUrl: 'http://localhost:8000',
+  offlineMode: false,
+  apiBaseUrl: 'http://localhost:8001',
   updateApiBaseUrl: async () => {},
   login: async () => {
     throw new Error('AuthProvider missing');
@@ -51,22 +44,62 @@ const AuthContext = createContext<AuthContextValue>({
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserSummary | null>(null);
+  const [user, setUser] = useState<UserOut | null>(null);
   const [loading, setLoading] = useState(true);
+  const [offlineMode, setOfflineMode] = useState(false);
   const [apiBaseUrl, setApiBaseUrl] = useState(getApiBaseUrl());
 
-  const refreshUser = useCallback(async () => {
-    try {
-      const token = await getAccessToken();
-      if (!token) {
+  useEffect(() => {
+    registerSessionHooks({
+      onRefreshed: (freshUser) => {
+        if (freshUser) {
+          setUser(freshUser);
+          setOfflineMode(false);
+        }
+      },
+      onExpired: () => {
         setUser(null);
+        setOfflineMode(false);
+      },
+    });
+    return () => registerSessionHooks({});
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      setUser(null);
+      setOfflineMode(false);
+      return;
+    }
+    try {
+      const me = await authApi.getMe();
+      setUser(me);
+      setOfflineMode(false);
+    } catch (err: any) {
+      // Offline-safe session handling: NEVER wipe tokens or cached user on network error,
+      // so students can still open offline Wallet QR passes on airplane mode!
+      if (err instanceof ApiError && err.isNetworkError) {
+        const cached = await loadCachedUserSummary();
+        if (cached) {
+          setUser(cached);
+          setOfflineMode(true);
+          return;
+        }
+      }
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        await clearTokens();
+        await clearCachedUserSummary();
+        setUser(null);
+        setOfflineMode(false);
         return;
       }
-      const me = await apiRequest<UserSummary>('/api/auth/me');
-      setUser(me);
-    } catch {
-      await clearTokens();
-      setUser(null);
+      // Transient 5xx — preserve cached user if available
+      const cached = await loadCachedUserSummary();
+      if (cached) {
+        setUser(cached);
+        setOfflineMode(true);
+      }
     }
   }, []);
 
@@ -84,33 +117,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setApiBaseUrl(saved);
   };
 
-  const completeSession = async (accessToken: string, refreshToken: string, u: UserSummary) => {
+  const completeSession = async (accessToken: string, refreshToken: string, u: UserOut) => {
     await storeTokens(accessToken, refreshToken);
+    await cacheUserSummary(u);
     setUser(u);
+    setOfflineMode(false);
   };
 
-  const login = async (email: string, password: string): Promise<UserSummary> => {
-    const res = await apiRequest('/api/auth/login', {
-      method: 'POST',
-      auth: false,
-      body: { email, password, device_info: 'CampusLine Expo Client' },
-    });
-    await storeTokens(res.access_token, res.refresh_token);
+  const login = async (email: string, password: string): Promise<UserOut> => {
+    const res = await authApi.login(email, password);
     setUser(res.user);
+    setOfflineMode(false);
     return res.user;
   };
 
   const logout = async () => {
-    try {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
-    } catch {}
-    await clearTokens();
+    await authApi.logout();
     setUser(null);
+    setOfflineMode(false);
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, apiBaseUrl, updateApiBaseUrl, login, completeSession, refreshUser, logout }}
+      value={{
+        user,
+        loading,
+        offlineMode,
+        apiBaseUrl,
+        updateApiBaseUrl,
+        login,
+        completeSession,
+        refreshUser,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>
