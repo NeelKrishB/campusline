@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { authApi } from '../api/services/authApi';
 import type { PublicDomainOut } from '../api/types';
+import { InstitutionOnboardingModal } from '../components/InstitutionOnboardingModal';
 import { LondonEye3DView } from '../components/art/LondonEye3DView';
 import type { LondonEyeSharedState } from '../graphics3d/scenes/LondonEyeScene';
 import { useAuth } from '../context/AuthContext';
@@ -70,8 +71,9 @@ export const AuthScreen: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  // Server settings modal
+  // Server settings & Institution onboarding modals
   const [showServerModal, setShowServerModal] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [serverDraft, setServerDraft] = useState(apiBaseUrl);
   const [healthResult, setHealthResult] = useState<string | null>(null);
 
@@ -285,22 +287,31 @@ export const AuthScreen: React.FC = () => {
 
   return (
     <View style={styles.root}>
-      <LondonEye3DView isDark={theme.isDark} sharedRef={authSceneRef} paused={showServerModal} />
+      <LondonEye3DView isDark={theme.isDark} sharedRef={authSceneRef} paused={showServerModal || showOnboarding} />
 
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Top Utility Controls */}
         <View style={styles.topActions}>
-          <TouchableOpacity
-            onPress={() => {
-              setServerDraft(apiBaseUrl);
-              setHealthResult(null);
-              setShowServerModal(true);
-            }}
-            style={[styles.iconChip, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}
-          >
-            <Ionicons name="server-outline" size={16} color={theme.text} />
-            <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>Server</Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              onPress={() => {
+                setServerDraft(apiBaseUrl);
+                setHealthResult(null);
+                setShowServerModal(true);
+              }}
+              style={[styles.iconChip, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}
+            >
+              <Ionicons name="server-outline" size={16} color={theme.text} />
+              <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>Server</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setShowOnboarding(true)}
+              style={[styles.iconChip, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}
+            >
+              <Ionicons name="business-outline" size={15} color="#FBBF24" />
+              <Text style={{ color: theme.text, fontSize: 11, fontWeight: '700' }}>Onboard College</Text>
+            </TouchableOpacity>
+          </View>
           <TouchableOpacity
             onPress={toggleTheme}
             style={[styles.iconChip, { backgroundColor: theme.cardGlass, borderColor: theme.border }]}
@@ -832,6 +843,8 @@ export const AuthScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      <InstitutionOnboardingModal visible={showOnboarding} onClose={() => setShowOnboarding(false)} />
     </View>
   );
 };

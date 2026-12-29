@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { pickLocalFile } from '../api/multipart';
 import { clubsApi } from '../api/services/clubsApi';
 import { eventsApi } from '../api/services/eventsApi';
 import { forumsDmApi } from '../api/services/forumsDmApi';
@@ -22,10 +23,12 @@ import type {
   ClubRoleInvitationOut,
   ClubRoleOut,
   ClubSummaryOut,
+  ClubTeamOut,
   DirectoryUserOut,
   ForumOut,
 } from '../api/types';
 import { SpatialAudio } from '../audio/spatialAudio';
+import { AuthImage } from '../components/AuthImage';
 import { LiquidGlassCard, LiquidGlassPill, SplitFlapText } from '../components/LiquidGlass';
 import { PlatformTrainTopView } from '../components/art/PlatformTrainTopView';
 import { TicketCounterHeader } from '../components/art/TicketCounterArt';
@@ -122,6 +125,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   // Incoming invitations & My Applications
   const [incomingHandovers, setIncomingHandovers] = useState<ClubHandoverOut[]>([]);
   const [myRoleInvites, setMyRoleInvites] = useState<ClubRoleInvitationOut[]>([]);
+  const [myTeamInvites, setMyTeamInvites] = useState<any[]>([]);
   const [myApps, setMyApps] = useState<ClubApplicationOut[]>([]);
   const [showMyApps, setShowMyApps] = useState(false);
 
@@ -156,6 +160,13 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   const [apps, setApps] = useState<ClubApplicationOut[]>([]);
   const [clubInvites, setClubInvites] = useState<ClubRoleInvitationOut[]>([]);
   const [clubHandovers, setClubHandovers] = useState<ClubHandoverOut[]>([]);
+  const [clubTeams, setClubTeams] = useState<ClubTeamOut[]>([]);
+  const [newVerticalName, setNewVerticalName] = useState('');
+  const [newVerticalDesc, setNewVerticalDesc] = useState('');
+  const [verticalInviteTeamId, setVerticalInviteTeamId] = useState('');
+  const [verticalInvitePos, setVerticalInvitePos] = useState('vertical_member');
+  const [logoTick, setLogoTick] = useState(0);
+  const [logoUploading, setLogoUploading] = useState(false);
   const [dirSearch, setDirSearch] = useState('');
   const debouncedDirSearch = useDebouncedValue(dirSearch, 250);
   const [collegePeople, setCollegePeople] = useState<DirectoryUserOut[]>([]);
@@ -174,6 +185,7 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
       setClubs(page.items || []);
 
       clubsApi.listMyRoleInvitations().then(setMyRoleInvites).catch(() => {});
+      clubsApi.listMyTeamInvitations().then((rows) => setMyTeamInvites(Array.isArray(rows) ? rows : [])).catch(() => {});
       if (user?.role === 'faculty' || user?.role === 'college_admin') {
         clubsApi.listIncomingHandovers().then(setIncomingHandovers).catch(() => {});
       }
@@ -280,19 +292,25 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
           ['faculty_coordinator', 'faculty_advisor', 'club_head', 'senior_core'].includes(r)
         );
       if (canSeePrivate) {
-        const [memPage, appPage, invs, hovs] = await Promise.all([
+        const [memPage, appPage, invs, hovs, teamsList] = await Promise.all([
           clubsApi.listMembers(activeClub.id).catch(() => ({ items: [] as ClubRoleOut[], total: 0, limit: 100, offset: 0 })),
           clubsApi.listApplications(activeClub.id).catch(() => ({ items: [] as ClubApplicationOut[], total: 0, limit: 100, offset: 0 })),
           clubsApi.listClubInvitations(activeClub.id).catch(() => [] as ClubRoleInvitationOut[]),
           clubsApi.listClubHandovers(activeClub.id).catch(() => [] as ClubHandoverOut[]),
+          clubsApi.listTeams(activeClub.id).catch(() => [] as ClubTeamOut[]),
         ]);
         setMembers(memPage.items || []);
         setApps(appPage.items || []);
         setClubInvites(invs);
         setClubHandovers(hovs);
+        setClubTeams(Array.isArray(teamsList) ? teamsList : []);
       } else {
-        const myMems = await clubsApi.listMyMemberships().catch(() => []);
+        const [myMems, teamsList] = await Promise.all([
+          clubsApi.listMyMemberships().catch(() => []),
+          clubsApi.listTeams(activeClub.id).catch(() => [] as ClubTeamOut[]),
+        ]);
         setMembers(myMems.filter((m) => m.club_id === activeClub.id));
+        setClubTeams(Array.isArray(teamsList) ? teamsList : []);
       }
     } catch (e: any) {
       setStatusBanner(e.message || 'Could not load club management details.');
@@ -803,6 +821,189 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                 </View>
               )}
 
+              {/* Club Logo Upload (Backend V1 POST/GET /clubs/{id}/logo) */}
+              {isCoord && (
+                <View style={[styles.infoCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
+                  <Text style={{ fontWeight: '900', color: theme.text }}>Club Logo</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <AuthImage
+                      path={clubsApi.getLogoPath(activeClub.id)}
+                      cacheKey={`club-logo-${activeClub.id}-${logoTick}`}
+                      style={{ width: 52, height: 52, borderRadius: 14 }}
+                    />
+                    <TouchableOpacity
+                      disabled={logoUploading}
+                      style={[styles.btn, { flex: 1, backgroundColor: theme.primary, opacity: logoUploading ? 0.6 : 1 }]}
+                      onPress={async () => {
+                        setLogoUploading(true);
+                        try {
+                          const file = await pickLocalFile({
+                            acceptWeb: 'image/jpeg,image/png,image/webp',
+                            mimeTypesNative: ['image/jpeg', 'image/png', 'image/webp'],
+                          });
+                          if (!file) return;
+                          await clubsApi.uploadLogo(activeClub.id, file);
+                          setLogoTick((n) => n + 1);
+                          setStatusBanner('Club logo uploaded securely!');
+                          bumpDomain('clubs');
+                        } catch (e: any) {
+                          setStatusBanner(e?.message || 'Club logo upload failed.');
+                        } finally {
+                          setLogoUploading(false);
+                        }
+                      }}
+                    >
+                      <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12.5 }}>
+                        {logoUploading ? 'Uploading Logo…' : 'Upload / Replace Club Logo'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+
+              {/* Club Verticals & Organizing Teams (Backend V1 /clubs/{id}/teams*) */}
+              <View style={[styles.infoCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
+                <Text style={{ fontWeight: '900', color: theme.text }}>
+                  Club Verticals &amp; Organizing Teams ({clubTeams.length})
+                </Text>
+                {clubTeams.length === 0 ? (
+                  <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                    No verticals or organizing teams created for this club yet.
+                  </Text>
+                ) : (
+                  clubTeams.map((team) => (
+                    <View
+                      key={team.id}
+                      style={{ borderTopWidth: 1, borderColor: theme.border, paddingTop: 8, gap: 6 }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Text style={{ fontWeight: '900', color: theme.text, fontSize: 13.5 }}>{team.name}</Text>
+                        {isCoord && (
+                          <TouchableOpacity
+                            onPress={() =>
+                              setVerticalInviteTeamId((prev) => (prev === team.id ? '' : team.id))
+                            }
+                          >
+                            <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11.5 }}>
+                              {verticalInviteTeamId === team.id ? 'Close Invite' : '+ Invite Member'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      {team.description ? (
+                        <Text style={{ color: theme.textMuted, fontSize: 12 }}>{team.description}</Text>
+                      ) : null}
+                      {(team.members || []).map((tm) => (
+                        <View
+                          key={`${team.id}-${tm.user_id}`}
+                          style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+                        >
+                          <Text style={{ color: theme.textMuted, fontSize: 12, flex: 1 }}>
+                            • {tm.user_name || tm.user_email || tm.user_id.slice(0, 8)} — {tm.position} ({tm.status})
+                          </Text>
+                          {isCoord && tm.user_id !== user?.id && (
+                            <TouchableOpacity
+                              onPress={async () => {
+                                try {
+                                  await clubsApi.removeTeamMember(team.id, tm.user_id);
+                                  setStatusBanner('Removed member from vertical.');
+                                  await openManageModal();
+                                } catch (e: any) {
+                                  setStatusBanner(e.message);
+                                }
+                              }}
+                            >
+                              <Text style={{ color: '#EF4444', fontWeight: '800', fontSize: 11 }}>Remove</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      ))}
+                      {isCoord && verticalInviteTeamId === team.id && (
+                        <View style={{ gap: 6, marginTop: 4 }}>
+                          <TextInput
+                            value={verticalInvitePos}
+                            onChangeText={setVerticalInvitePos}
+                            placeholder="Position (e.g. vertical_head, vertical_member)"
+                            placeholderTextColor={theme.textMuted}
+                            style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+                          />
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                            {collegePeople.slice(0, 12).map((p) => (
+                              <TouchableOpacity
+                                key={p.id}
+                                onPress={async () => {
+                                  try {
+                                    await clubsApi.inviteTeamMember(team.id, {
+                                      user_id: p.id,
+                                      position: verticalInvitePos.trim() || 'vertical_member',
+                                    });
+                                    setVerticalInviteTeamId('');
+                                    setStatusBanner(`Invited ${p.name} to ${team.name}!`);
+                                    await openManageModal();
+                                  } catch (e: any) {
+                                    setStatusBanner(e.message);
+                                  }
+                                }}
+                                style={[styles.selChip, { backgroundColor: theme.primarySoft, borderColor: theme.primary }]}
+                              >
+                                <Text style={{ color: theme.primary, fontSize: 11.5, fontWeight: '800' }}>
+                                  + {p.name}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </ScrollView>
+                        </View>
+                      )}
+                    </View>
+                  ))
+                )}
+
+                {isCoord && (
+                  <View style={{ gap: 8, borderTopWidth: 1, borderColor: theme.border, paddingTop: 10 }}>
+                    <Text style={{ fontWeight: '800', color: theme.text, fontSize: 12.5 }}>Create New Vertical / Team</Text>
+                    <TextInput
+                      value={newVerticalName}
+                      onChangeText={setNewVerticalName}
+                      placeholder="Vertical name (e.g. Design, Tech, Sponsorship)"
+                      maxLength={100}
+                      placeholderTextColor={theme.textMuted}
+                      style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+                    />
+                    <TextInput
+                      value={newVerticalDesc}
+                      onChangeText={setNewVerticalDesc}
+                      placeholder="Short description (optional)"
+                      maxLength={600}
+                      placeholderTextColor={theme.textMuted}
+                      style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+                    />
+                    <TouchableOpacity
+                      style={[styles.btn, { backgroundColor: '#7C3AED' }]}
+                      onPress={async () => {
+                        if (newVerticalName.trim().length < 2) {
+                          setStatusBanner('Vertical name must be at least 2 characters.');
+                          return;
+                        }
+                        try {
+                          await clubsApi.createTeam(activeClub.id, {
+                            name: newVerticalName.trim(),
+                            description: newVerticalDesc.trim(),
+                          });
+                          setNewVerticalName('');
+                          setNewVerticalDesc('');
+                          setStatusBanner('Vertical created with dedicated team forum!');
+                          await Promise.all([openManageModal(), refreshForums(activeClub.id)]);
+                        } catch (e: any) {
+                          setStatusBanner(e.message);
+                        }
+                      }}
+                    >
+                      <Text style={{ color: '#FFF', fontWeight: '800' }}>Create Vertical &amp; Auto-Forum</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+
               {/* Members, Handover & Leave Club */}
               <View style={[styles.infoCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
                 <Text style={{ fontWeight: '900', color: theme.text }}>Members ({members.length}) & Handover</Text>
@@ -915,6 +1116,41 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
       />
 
       <ScrollView contentContainerStyle={styles.counterBody} keyboardShouldPersistTaps="handled">
+        {/* Incoming Vertical / Team Invitations Banner */}
+        {myTeamInvites
+          .filter((i) => !i.status || i.status === 'pending')
+          .map((inv) => {
+            const teamId = inv.team_id || inv.id;
+            return (
+              <View key={teamId} style={[styles.handoverCard, { backgroundColor: theme.card, borderColor: '#7C3AED' }]}>
+                <Text style={{ fontWeight: '900', color: theme.text }}>
+                  Club Vertical Invitation: {inv.club_name ? `${inv.club_name} · ` : ''}
+                  {inv.team_name || inv.vertical_name || 'Vertical'} ({inv.position || 'member'})
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.miniPill, { backgroundColor: '#059669' }]}
+                    onPress={async () => {
+                      await clubsApi.respondTeamInvitation(teamId, 'accepted');
+                      await Promise.all([loadClubs(), refreshResponsibilities()]);
+                    }}
+                  >
+                    <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.miniPill, { backgroundColor: '#DC2626' }]}
+                    onPress={async () => {
+                      await clubsApi.respondTeamInvitation(teamId, 'declined');
+                      await loadClubs();
+                    }}
+                  >
+                    <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Decline</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })}
+
         {/* Incoming Role Invitations Banner */}
         {myRoleInvites
           .filter((i) => i.status === 'pending')

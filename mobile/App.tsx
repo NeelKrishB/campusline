@@ -30,6 +30,7 @@ import { CollegeAdminDashboardScreen } from './src/screens/CollegeAdminDashboard
 import { CreateEventModal } from './src/screens/CreateEventModal';
 import { EventDetailModal } from './src/screens/EventDetailModal';
 import { EventsFerrisWheelScreen } from './src/screens/EventsFerrisWheelScreen';
+import { FacultyWorkspaceScreen } from './src/screens/FacultyWorkspaceScreen';
 import { FestsModal } from './src/screens/FestsModal';
 import { FounderDashboardScreen } from './src/screens/FounderDashboardScreen';
 import { ProfileScreen } from './src/screens/ProfileScreen';
@@ -37,7 +38,7 @@ import { TeammatesModal } from './src/screens/TeammatesModal';
 import { VerificationScreen } from './src/screens/VerificationScreen';
 import { WalletScreen } from './src/screens/WalletScreen';
 
-type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'admin' | 'chats' | 'profile';
+type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'admin' | 'faculty' | 'chats' | 'profile';
 
 const MainShell: React.FC = () => {
   const { theme } = useTheme();
@@ -79,10 +80,12 @@ const MainShell: React.FC = () => {
       setClubFilter(null);
       setOpenEventId(null);
       setScanEvent(null);
-    } else if (user.role === 'college_admin' && activeTab === 'wallet') {
+    } else if (user.role === 'college_admin' && (activeTab === 'wallet' || activeTab === 'faculty')) {
       setActiveTab('admin');
     } else if (user.role === 'faculty' && (activeTab === 'wallet' || activeTab === 'admin')) {
-      setActiveTab('events');
+      setActiveTab('faculty');
+    } else if (user.role === 'student' && (activeTab === 'admin' || activeTab === 'faculty')) {
+      setActiveTab('wallet');
     }
   }, [user, activeTab]);
 
@@ -114,6 +117,8 @@ const MainShell: React.FC = () => {
       base.push({ key: 'wallet', label: 'Wallet', icon: 'wallet' });
     } else if (user?.role === 'college_admin') {
       base.push({ key: 'admin', label: 'Admin', icon: 'shield-checkmark' });
+    } else if (user?.role === 'faculty') {
+      base.push({ key: 'faculty', label: 'Faculty', icon: 'briefcase' });
     }
     base.push(
       { key: 'chats', label: 'Chats', icon: 'chatbubbles' },
@@ -212,6 +217,18 @@ const MainShell: React.FC = () => {
         )}
         {activeTab === 'admin' && user.role === 'college_admin' && (
           <CollegeAdminDashboardScreen />
+        )}
+        {activeTab === 'faculty' && user.role === 'faculty' && (
+          <FacultyWorkspaceScreen
+            onOpenEvent={(id) => setOpenEventId(id)}
+            onOpenCreateEvent={(cid) => {
+              setCreateEventClubId(cid || null);
+              setShowCreateEvent(true);
+            }}
+            onOpenFests={() => setShowFests(true)}
+            onOpenClubs={() => setActiveTab('clubs')}
+            refreshTick={refreshTick}
+          />
         )}
         {activeTab === 'chats' && <ChatsScreen />}
         {activeTab === 'profile' && <ProfileScreen />}
