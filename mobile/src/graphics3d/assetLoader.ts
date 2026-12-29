@@ -246,8 +246,17 @@ export function loadGlbAsset(key: ModelAssetKey): Promise<LoadedGlbAsset> {
           mesh.frustumCulled = true;
           // Ensure UV2 exists when UV1 exists so baked aoMap channels work without warnings
           const geo = mesh.geometry;
-          if (geo && geo.attributes?.uv && !geo.attributes.uv1) {
-            geo.setAttribute('uv1', geo.attributes.uv);
+          if (geo) {
+            geo.userData = { ...(geo.userData || {}), sharedAsset: true };
+            if (geo.attributes?.uv && !geo.attributes.uv1) {
+              geo.setAttribute('uv1', geo.attributes.uv);
+            }
+          }
+          if (mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              mat.userData = { ...(mat.userData || {}), sharedAsset: true };
+            }
           }
         }
       });
@@ -331,6 +340,9 @@ export function cloneGlbInstance(
       if (opts?.cloneMaterials || opts?.onMaterial) {
         const applyMat = (m: THREE.Material) => {
           const cloned = opts?.cloneMaterials ? m.clone() : m;
+          if (opts?.cloneMaterials) {
+            cloned.userData = { ...(cloned.userData || {}), sharedAsset: false };
+          }
           if (opts?.onMaterial && (cloned as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             opts.onMaterial(cloned as THREE.MeshStandardMaterial, mesh.name || cloned.name || '');
           }

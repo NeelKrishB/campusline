@@ -456,17 +456,19 @@ export function createContactShadowMesh(
   return mesh;
 }
 
-/** Helper to safely dispose a Three.js object subtree without disposing shared cached DataTextures */
+/** Helper to safely dispose a Three.js object subtree without disposing shared cached GLB assets or DataTextures */
 export function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !mesh.geometry.userData?.sharedAsset) {
       mesh.geometry.dispose();
     }
     if (mesh.material) {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
-        m.dispose();
+        if (!m.userData?.sharedAsset) {
+          m.dispose();
+        }
       }
     }
   });
