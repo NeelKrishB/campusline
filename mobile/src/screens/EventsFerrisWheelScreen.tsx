@@ -15,12 +15,16 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { apiRequest, formatCollegeTime, formatRupees } from '../api/client';
+import { formatCollegeTime, formatRupees, getUserTimezone } from '../api/http';
+import { eventsApi } from '../api/services/eventsApi';
+import type { EventOut, EventTimeFilter } from '../api/types';
 import { SpatialAudio } from '../audio/spatialAudio';
 import { LiquidGlassCard, LiquidGlassPill } from '../components/LiquidGlass';
 import { LondonEye3DView } from '../components/art/LondonEye3DView';
 import type { LondonEyeSharedState } from '../graphics3d/scenes/LondonEyeScene';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
+import { useDebouncedValue, useLatestAsyncController } from '../hooks/useDebouncedValue';
 import { useTheme } from '../theme/ThemeContext';
 
 interface Props {
@@ -30,19 +34,23 @@ interface Props {
   onOpenFests: () => void;
   onOpenNotifications: () => void;
   onOpenCreateEvent?: () => void;
+  onOpenScannerDuty?: () => void;
+  unreadCount?: number;
+  paused?: boolean;
   refreshTick: number;
 }
 
-const TAGS = ['All', 'Tech', 'Cultural', 'Games', 'Others'];
+const CATEGORIES = ['All', 'General', 'Tech', 'Cultural', 'Games', 'Sports', 'Workshop', 'Others'];
 
-// Exact Part 12.2 status palette (always paired with readable text label)
 const BADGE_COLORS: Record<string, string> = {
-  Registered: '#10B981', // Green
-  'Filling fast': '#F97316', // Orange
-  Waitlist: '#8B5CF6', // Violet
-  Bookmarked: '#F59E0B', // Gold
-  'Sold out': '#D97706', // Amber
-  'Payment in progress': '#7C3AED',
+  Registered: '#10B981',
+  'Filling fast': '#F97316',
+  Waitlisted: '#8B5CF6',
+  'Offer Ready': '#10B981',
+  Bookmarked: '#F59E0B',
+  'Sold out': '#D97706',
+  'Payment pending': '#7C3AED',
+  Waitlist: '#8B5CF6',
 };
 
 const TIME_ARC_PRESETS = [
@@ -52,13 +60,25 @@ const TIME_ARC_PRESETS = [
   { label: '22:00', hour: 22.0, icon: 'moon-outline' as const, name: 'Night' },
 ];
 
+function derivePodBadge(ev: EventOut): string | null {
+  if (ev.my_registration_status === 'confirmed') return 'Registered';
+  if (ev.my_registration_status === 'pending_payment') return 'Payment pending';
+  if (ev.my_registration_status === 'waitlist_offered') return 'Offer Ready';
+  if (ev.my_registration_status === 'waitlisted') return 'Waitlisted';
+  if (ev.seats_remaining <= 0) {
+    return ev.waitlist_enabled ? 'Waitlist' : 'Sold out';
+  }
+  if (ev.capacity > 0 && ev.seats_remaining / ev.capacity <= 0.2) {
+    return 'Filling fast';
+  }
+  if (ev.is_bookmarked) return 'Bookmarked';
+  return null;
+}
+
 /**
- * Full 3D London Eye Edge-On Interactive Capsule Discovery World:
- * - White-Silver Morning / Champagne-Gold Night wheel + full London land, roads, embankment & 4 architectural styles.
- * - Selected capsule centered edge-on at ~78% screen width with neighbouring pods peeking above & below.
- * - Liquid Glass controls auto-fade to ~32% while spinning so the 3D London world shines unobstructed.
- * - Includes expandable search, Time-Travel Sun Arc, optional GPU Drone Show, Pod Dive transition,
- *   proportional real-occupancy indicator, loading shimmer, front-view empty state, and error retry.
+ * Full 3D London Eye Edge-On Interactive Capsule Discovery World — Backend V1 Native.
+ * Preserves 100% of the real-time Silver Morning / Champagne-Gold Night 3D London Eye,
+ * Sun Arc, GPU Drone Show, Pod Dive zoom, and Liquid Glass HUD.
  */
 export const EventsFerrisWheelScreen: React.FC<Props> = ({
   clubFilter,
@@ -67,12 +87,17 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   onOpenFests,
   onOpenNotifications,
   onOpenCreateEvent,
+  onOpenScannerDuty,
+  unreadCount = 0,
+  paused = false,
   refreshTick,
 }) => {
   const { theme, toggleTheme } = useTheme();
   const { user } = useAuth();
+  const { responsibilities, domainTicks } = useSync();
+  const tz = getUserTimezone(user);
 
-  const [events, setEvents] = useState<any[]>([]);
+  const [rawEvents, setRawEvents] = useState<EventOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [listMode, setListMode] = useState(false);
@@ -80,13 +105,14 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   const [showTimeArc, setShowTimeArc] = useState(false);
   const [timeHour, setTimeHour] = useState<number | null>(null);
 
-  // Filters (identical API contracts & query parameters)
+  // Filters (Backend V1 server params + secondary client filters)
   const [search, setSearch] = useState('');
-  const [dateBucket, setDateBucket] = useState<string | null>(null);
-  const [tag, setTag] = useState<string>('All');
-  const [partType, setPartType] = useState<string | null>(null);
-  const [priceFilter, setPriceFilter] = useState<string | null>(null);
-  const [availFilter, setAvailFilter] = useState<string | null>(null);
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const [timeFilter, setTimeFilter] = useState<EventTimeFilter>('all');
+  const [category, setCategory] = useState<string>('All');
+  const [partType, setPartType] = useState<'individual' | 'team' | null>(null);
+  const [priceFilter, setPriceFilter] = useState<'free' | 'paid' | null>(null);
+  const [availFilter, setAvailFilter] = useState<'open' | 'filling_fast' | 'waitlist' | null>(null);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
 
@@ -95,6 +121,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   const zoomScale = useRef(new Animated.Value(1)).current;
   const chromeOpacity = useRef(new Animated.Value(1)).current;
   const lastSnappedRef = useRef(0);
+  const searchCtrl = useLatestAsyncController();
 
   const sceneStateRef = useRef<LondonEyeSharedState>({
     wheelPos: 0,
@@ -108,6 +135,16 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     droneShowKey: 0,
   });
 
+  const canCreateEvents = Boolean(
+    onOpenCreateEvent &&
+      (responsibilities?.can_manage_any_events || user?.role === 'college_admin')
+  );
+  const canScanQr = Boolean(
+    onOpenScannerDuty &&
+      user?.role !== 'college_admin' &&
+      responsibilities?.can_scan_any_events
+  );
+
   const setSpinningChrome = useCallback(
     (spinning: boolean) => {
       Animated.timing(chromeOpacity, {
@@ -119,10 +156,31 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     [chromeOpacity]
   );
 
+  // Secondary client filters layered cleanly on Backend V1 results
+  const events = useMemo(() => {
+    return rawEvents.filter((ev) => {
+      if (partType === 'team' && !ev.is_team_event) return false;
+      if (partType === 'individual' && ev.is_team_event) return false;
+      if (priceFilter === 'free' && ev.price_paise > 0) return false;
+      if (priceFilter === 'paid' && ev.price_paise <= 0) return false;
+      if (availFilter === 'open' && ev.seats_remaining <= 0) return false;
+      if (availFilter === 'filling_fast') {
+        if (ev.seats_remaining <= 0 || ev.capacity <= 0 || ev.seats_remaining / ev.capacity > 0.25) {
+          return false;
+        }
+      }
+      if (availFilter === 'waitlist' && !(ev.seats_remaining <= 0 && ev.waitlist_enabled)) return false;
+      return true;
+    });
+  }, [rawEvents, partType, priceFilter, availFilter]);
+
   useEffect(() => {
     const sub = animVal.addListener(({ value }) => {
       sceneStateRef.current.wheelPos = value;
-      const nearest = Math.max(0, Math.min(Math.max(sceneStateRef.current.eventCount - 1, 0), Math.round(value)));
+      const nearest = Math.max(
+        0,
+        Math.min(Math.max(sceneStateRef.current.eventCount - 1, 0), Math.round(value))
+      );
       if (nearest !== lastSnappedRef.current) {
         lastSnappedRef.current = nearest;
         setActiveIdx(nearest);
@@ -153,25 +211,24 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
   const fetchEvents = useCallback(
     async (withBriskSpin = false) => {
+      const { signal, isLatest } = searchCtrl.next();
       setLoading(true);
       setFetchError(null);
       try {
-        const params = new URLSearchParams();
-        if (search.trim()) params.append('q', search.trim());
-        if (tag !== 'All') params.append('tag', tag);
-        if (clubFilter) params.append('club_id', clubFilter.id);
-        if (partType) params.append('participation_type', partType);
-        if (priceFilter) params.append('free_or_paid', priceFilter);
-        if (dateBucket) params.append('date_bucket', dateBucket);
-        if (availFilter) params.append('availability', availFilter);
-        if (bookmarkedOnly) params.append('bookmarked_only', 'true');
-        const rows = await apiRequest<any[]>(`/api/events?${params.toString()}`);
-        setEvents(rows);
-        sceneStateRef.current.eventCount = rows.length;
-        sceneStateRef.current.emptyMode = rows.length === 0;
-        // Feed actual next registration deadline from backend into Big Ben Clock Tower hands (never invented!)
-        const nextDead = rows.find((r) => r.registration_closes_at || r.start_at);
-        sceneStateRef.current.nextDeadlineDateIso = nextDead?.registration_closes_at || nextDead?.start_at || null;
+        const rows = await eventsApi.listEvents(
+          {
+            q: debouncedSearch,
+            club_id: clubFilter?.id || null,
+            category: category !== 'All' ? category : null,
+            time_filter: timeFilter,
+            bookmarked_only: bookmarkedOnly,
+          },
+          signal
+        );
+        if (!isLatest()) return;
+        setRawEvents(rows);
+        const nextDead = rows.find((r) => r.reg_close_at || r.start_at);
+        sceneStateRef.current.nextDeadlineDateIso = nextDead?.reg_close_at || nextDead?.start_at || null;
         if (rows.length > 0) {
           animVal.setValue(0);
           sceneStateRef.current.wheelPos = 0;
@@ -185,48 +242,48 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           }
         }
       } catch (err: any) {
-        setEvents([]);
+        if (err?.name === 'AbortError' || !isLatest()) return;
+        setRawEvents([]);
         setFetchError(err?.message || 'Unable to load campus events right now.');
-        sceneStateRef.current.eventCount = 0;
-        sceneStateRef.current.emptyMode = true;
       } finally {
-        setLoading(false);
+        if (isLatest()) setLoading(false);
       }
     },
-    [search, tag, clubFilter, partType, priceFilter, dateBucket, availFilter, bookmarkedOnly, animVal]
+    [debouncedSearch, category, clubFilter?.id, timeFilter, bookmarkedOnly, animVal]
   );
 
   useEffect(() => {
-    fetchEvents(false);
-  }, [fetchEvents, refreshTick]);
+    void fetchEvents(false);
+  }, [fetchEvents, refreshTick, domainTicks.events]);
+
+  // Keep activeIdx clamped when secondary client filters narrow the event list
+  useEffect(() => {
+    if (activeIdx >= events.length && events.length > 0) {
+      setActiveIdx(0);
+      animVal.setValue(0);
+      sceneStateRef.current.wheelPos = 0;
+      lastSnappedRef.current = 0;
+    }
+  }, [events.length, activeIdx, animVal]);
 
   const currentEvent = events[activeIdx] || null;
-
-  const resolvedBadge = useMemo(() => {
-    if (!currentEvent) return null;
-    if (currentEvent.pod_badge) return currentEvent.pod_badge;
-    if (currentEvent.seats?.available_seats === 0 && !currentEvent.waitlist_enabled) return 'Sold out';
-    if (currentEvent.is_bookmarked) return 'Bookmarked';
-    return null;
-  }, [currentEvent]);
+  const resolvedBadge = useMemo(() => (currentEvent ? derivePodBadge(currentEvent) : null), [currentEvent]);
 
   useEffect(() => {
     sceneStateRef.current.eventCount = events.length;
     sceneStateRef.current.emptyMode = !loading && events.length === 0;
     const badgeHex = resolvedBadge ? BADGE_COLORS[resolvedBadge] : null;
     sceneStateRef.current.activeAccentHex =
-      badgeHex || currentEvent?.club_accent_color || (theme.isDark ? '#FBBF24' : '#0EA5E9');
-    const usable = Math.max(currentEvent?.seats?.usable_seats || 0, 1);
-    const taken = Math.max(0, usable - (currentEvent?.seats?.available_seats ?? usable));
-    sceneStateRef.current.activeOccupancyRatio = Math.min(1, taken / usable);
+      badgeHex || currentEvent?.accent_color || (theme.isDark ? '#FBBF24' : '#0EA5E9');
+    const cap = Math.max(currentEvent?.capacity || 0, 1);
+    const taken = Math.max(0, currentEvent?.seats_taken ?? 0);
+    sceneStateRef.current.activeOccupancyRatio = Math.min(1, taken / cap);
   }, [events.length, loading, currentEvent, resolvedBadge, theme.isDark]);
 
-  // Sync Time-Travel Sun Arc override into 3D lighting rig
   useEffect(() => {
     sceneStateRef.current.timeOfDayHour = timeHour;
   }, [timeHour]);
 
-  // Finger-following PanResponder with rubber-band ends, velocity momentum & critically damped snap!
   const dragStartPos = useRef(0);
   const panResponder = useMemo(
     () =>
@@ -241,7 +298,6 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
         onPanResponderMove: (_, g) => {
           if (events.length <= 1) return;
           const raw = dragStartPos.current - g.dy / 140;
-          // Rubber-band elastic resistance past both ends (0 and N-1)
           const maxIdx = events.length - 1;
           let next = raw;
           if (raw < 0) next = raw * 0.28;
@@ -266,16 +322,19 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     [animVal, events.length, setSpinningChrome]
   );
 
-  const toggleBookmark = async (ev: any) => {
+  const toggleBookmark = async (ev: EventOut) => {
     try {
-      await apiRequest(`/api/events/${ev.id}/bookmark`, { method: ev.is_bookmarked ? 'DELETE' : 'POST' });
-      setEvents((prev) =>
+      if (ev.is_bookmarked) {
+        await eventsApi.unbookmarkEvent(ev.id);
+      } else {
+        await eventsApi.bookmarkEvent(ev.id);
+      }
+      setRawEvents((prev) =>
         prev.map((item) => (item.id === ev.id ? { ...item, is_bookmarked: !item.is_bookmarked } : item))
       );
     } catch {}
   };
 
-  // Pod Dive transition: smoothly flies 3D camera into capsule glass with selective DoF before opening EventDetailModal!
   const handlePodZoomOpen = (eventId: string) => {
     sceneStateRef.current.zoomProgress = 1;
     Animated.sequence([
@@ -293,15 +352,22 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   };
 
   const hasActiveFilters = Boolean(
-    search.trim() || tag !== 'All' || clubFilter || partType || priceFilter || dateBucket || availFilter || bookmarkedOnly
+    search.trim() ||
+      category !== 'All' ||
+      clubFilter ||
+      partType ||
+      priceFilter ||
+      timeFilter !== 'all' ||
+      availFilter ||
+      bookmarkedOnly
   );
 
   const clearAllFilters = () => {
     setSearch('');
-    setTag('All');
+    setCategory('All');
     setPartType(null);
     setPriceFilter(null);
-    setDateBucket(null);
+    setTimeFilter('all');
     setAvailFilter(null);
     setBookmarkedOnly(false);
     onClearClubFilter();
@@ -309,28 +375,38 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
   const badgeColor = resolvedBadge ? BADGE_COLORS[resolvedBadge] || theme.primary : null;
 
-  // Real proportional occupancy visualization (strictly from backend seats data)
   const occupancyDots = useMemo(() => {
-    if (!currentEvent?.seats) return { filled: 0, total: 6 };
+    if (!currentEvent) return { filled: 0, total: 6 };
     const total = 6;
-    const usable = Math.max(currentEvent.seats.usable_seats || 1, 1);
-    const taken = Math.max(0, usable - (currentEvent.seats.available_seats ?? usable));
-    return { filled: Math.round((taken / usable) * total), total };
+    const cap = Math.max(currentEvent.capacity || 1, 1);
+    const taken = Math.max(0, currentEvent.seats_taken ?? 0);
+    return { filled: Math.min(total, Math.round((taken / cap) * total)), total };
   }, [currentEvent]);
+
+  // I1-D2: Pause 3D London Eye whenever covered by list mode, filters, or any parent modal
+  const is3DPaused = paused || listMode || showFilters;
 
   return (
     <View style={styles.root}>
       {/* FULL 3D LONDON EYE, LIVING LONDON WORLD & EDGE-ON CAPSULE VIEWPORT */}
-      <LondonEye3DView isDark={theme.isDark} paused={listMode} sharedRef={sceneStateRef} />
+      <LondonEye3DView isDark={theme.isDark} paused={is3DPaused} sharedRef={sceneStateRef} />
 
-      {/* Compact Liquid Glass Top Bar (fades gracefully to 32% while spinning!) */}
+      {/* Compact Liquid Glass Top Bar */}
       <Animated.View style={[styles.topBar, { opacity: chromeOpacity }]} pointerEvents="box-none">
         <View style={styles.topTitleRow}>
           <LiquidGlassPill isDark={theme.isDark} style={styles.titleGlassPill}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.kicker, { color: theme.isDark ? '#FDE68A' : '#0369A1' }]} numberOfLines={1} ellipsizeMode="tail">
-                {user?.college_name?.split(' ').slice(0, 2).join(' ') || 'CAMPUSLINE'} ·{' '}
-                {timeHour !== null ? `${String(Math.floor(timeHour)).padStart(2, '0')}:${timeHour % 1 >= 0.5 ? '30' : '00'}` : theme.isDark ? 'GOLD NIGHT' : 'SILVER DAY'}
+              <Text
+                style={[styles.kicker, { color: theme.isDark ? '#FDE68A' : '#0369A1' }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {user?.college?.name?.split(' ').slice(0, 2).join(' ') || 'CAMPUSLINE'} ·{' '}
+                {timeHour !== null
+                  ? `${String(Math.floor(timeHour)).padStart(2, '0')}:${timeHour % 1 >= 0.5 ? '30' : '00'}`
+                  : theme.isDark
+                    ? 'GOLD NIGHT'
+                    : 'SILVER DAY'}
               </Text>
               <Text style={[styles.screenTitle, { color: theme.text }]} numberOfLines={1} ellipsizeMode="tail">
                 {clubFilter ? clubFilter.name : 'Events Wheel'}
@@ -351,6 +427,19 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Fests</Text>
             </LiquidGlassPill>
 
+            {canScanQr && (
+              <LiquidGlassPill
+                isDark={theme.isDark}
+                active
+                activeColor="#0284C7"
+                onPress={onOpenScannerDuty}
+                style={styles.iconPill}
+                accessibilityLabel="Open QR attendance scanner"
+              >
+                <Ionicons name="qr-code" size={15} color="#FFF" />
+              </LiquidGlassPill>
+            )}
+
             <LiquidGlassPill
               isDark={theme.isDark}
               onPress={() => setSearchExpanded((v) => !v)}
@@ -361,7 +450,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               <Ionicons name="search" size={15} color={searchExpanded || search.length > 0 ? '#FFF' : theme.text} />
             </LiquidGlassPill>
 
-            {onOpenCreateEvent && (
+            {canCreateEvents && (
               <LiquidGlassPill
                 isDark={theme.isDark}
                 active
@@ -380,7 +469,16 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               style={styles.iconPill}
               accessibilityLabel="Notifications inbox"
             >
-              <Ionicons name="notifications-outline" size={15} color={theme.text} />
+              <View>
+                <Ionicons name="notifications-outline" size={15} color={theme.text} />
+                {unreadCount > 0 && (
+                  <View style={styles.unreadDot}>
+                    <Text style={{ color: '#FFF', fontSize: 8, fontWeight: '900' }}>
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </Text>
+                  </View>
+                )}
+              </View>
             </LiquidGlassPill>
 
             <LiquidGlassPill
@@ -397,7 +495,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           </View>
         </View>
 
-        {/* Expandable Liquid Glass Search Bar */}
+        {/* Expandable Liquid Glass Search Bar (zero typing lag — debounced API call) */}
         {(searchExpanded || search.length > 0) && (
           <LiquidGlassCard isDark={theme.isDark} radius={16} style={{ marginBottom: 8 }} contentStyle={styles.searchInner}>
             <Ionicons name="search" size={16} color={theme.textMuted} />
@@ -418,23 +516,25 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           </LiquidGlassCard>
         )}
 
-        {/* Today / This Week / Later + List + Filter + Time-Travel Sun Arc + Drone Show */}
+        {/* Time Filter + List + Filter + Sun Arc + Drone Show */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.stripRow}>
-          {[
-            { key: null, label: 'All Pods' },
-            { key: 'today', label: 'Today' },
-            { key: 'this_week', label: 'This week' },
-            { key: 'later', label: 'Later' },
-          ].map((b) => (
+          {(
+            [
+              { key: 'all', label: 'All Pods' },
+              { key: 'today', label: 'Today' },
+              { key: 'this_week', label: 'This week' },
+              { key: 'later', label: 'Later' },
+            ] as const
+          ).map((b) => (
             <LiquidGlassPill
-              key={String(b.key)}
+              key={b.key}
               isDark={theme.isDark}
-              active={dateBucket === b.key}
+              active={timeFilter === b.key}
               activeColor={theme.primary}
-              onPress={() => setDateBucket(b.key)}
+              onPress={() => setTimeFilter(b.key)}
               style={{ paddingHorizontal: 12, paddingVertical: 6 }}
             >
-              <Text style={{ color: dateBucket === b.key ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
+              <Text style={{ color: timeFilter === b.key ? '#FFF' : theme.text, fontWeight: '800', fontSize: 11.5 }}>
                 {b.label}
               </Text>
             </LiquidGlassPill>
@@ -502,7 +602,6 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           )}
         </ScrollView>
 
-        {/* Time-Travel Sun Arc Interactive Control (Morning / Afternoon / Dusk / Night + Reset) */}
         {showTimeArc && (
           <LiquidGlassCard isDark={theme.isDark} radius={18} style={{ marginTop: 2 }} contentStyle={styles.sunArcRow}>
             {TIME_ARC_PRESETS.map((p) => {
@@ -530,13 +629,13 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               }}
               style={[styles.sunArcBtn, { backgroundColor: theme.primarySoft }]}
             >
-              <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 10.5 }}>Today</Text>
+              <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 10.5 }}>Reset</Text>
             </TouchableOpacity>
           </LiquidGlassCard>
         )}
       </Animated.View>
 
-      {/* Main Interactive Stage */}
+      {/* Main Stage */}
       {loading ? (
         <View style={styles.centerBox}>
           <LiquidGlassPill isDark={theme.isDark} style={{ paddingHorizontal: 18, paddingVertical: 11 }}>
@@ -552,14 +651,13 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
             <Ionicons name="cloud-offline-outline" size={28} color={theme.danger} />
             <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text, marginTop: 6 }}>Could not reach campus server</Text>
             <Text style={{ fontSize: 12.5, color: theme.textMuted, textAlign: 'center', marginTop: 4 }}>{fetchError}</Text>
-            <TouchableOpacity onPress={() => fetchEvents(false)} style={[styles.clearBtn, { backgroundColor: theme.primary }]}>
+            <TouchableOpacity onPress={() => void fetchEvents(false)} style={[styles.clearBtn, { backgroundColor: theme.primary }]}>
               <Ionicons name="refresh" size={15} color="#FFF" />
               <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 13 }}>Retry</Text>
             </TouchableOpacity>
           </LiquidGlassCard>
         </View>
       ) : events.length === 0 ? (
-        /* 3D Camera Automatically Swings over 900ms to Front-Facing Symmetrical London Eye View! */
         <View style={styles.emptyStage} pointerEvents="box-none">
           <LiquidGlassCard
             isDark={theme.isDark}
@@ -584,47 +682,54 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
           </LiquidGlassCard>
         </View>
       ) : listMode ? (
-        /* Accessible Screen-Reader Friendly Liquid Glass List View */
         <FlatList
           data={events}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 110, gap: 12, maxWidth: 740, width: '100%', alignSelf: 'center' }}
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              onPress={() => onOpenEvent(item.id)}
-              activeOpacity={0.9}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.title} by ${item.club_name}, ${formatCollegeTime(item.start_at, item.college_timezone)}, ${formatRupees(item.effective_fee_paise)}, ${item.seats.available_seats} seats left`}
-            >
-              <LiquidGlassCard isDark={theme.isDark} radius={20} contentStyle={{ padding: 15 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 11, fontWeight: '900', color: item.club_accent_color || theme.primary }}>
-                    {item.club_name.toUpperCase()}
+          renderItem={({ item }) => {
+            const b = derivePodBadge(item);
+            return (
+              <TouchableOpacity
+                onPress={() => onOpenEvent(item.id)}
+                activeOpacity={0.9}
+                accessibilityRole="button"
+                accessibilityLabel={`${item.title} by ${item.club_name || 'Club'}, ${formatCollegeTime(item.start_at, tz)}, ${formatRupees(item.price_paise, item.currency)}, ${item.seats_remaining} seats left`}
+              >
+                <LiquidGlassCard isDark={theme.isDark} radius={20} contentStyle={{ padding: 15 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '900', color: item.accent_color || theme.primary }}>
+                      {(item.club_name || 'CAMPUS CLUB').toUpperCase()}
+                    </Text>
+                    {b && (
+                      <View style={[styles.badge, { backgroundColor: BADGE_COLORS[b] || theme.primary }]}>
+                        <Text style={styles.badgeText}>{b}</Text>
+                      </View>
+                    )}
+                  </View>
+                  <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text, marginTop: 4 }} numberOfLines={2}>
+                    {item.title}
                   </Text>
-                  {item.pod_badge && (
-                    <View style={[styles.badge, { backgroundColor: BADGE_COLORS[item.pod_badge] || theme.primary }]}>
-                      <Text style={styles.badgeText}>{item.pod_badge}</Text>
-                    </View>
-                  )}
-                </View>
-                <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text, marginTop: 4 }} numberOfLines={2}>
-                  {item.title}
-                </Text>
-                <Text style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
-                  {formatCollegeTime(item.start_at, item.college_timezone)} · {item.venue}
-                </Text>
-                <View style={styles.listFooter}>
-                  <Text style={{ fontWeight: '800', color: theme.text }}>{formatRupees(item.effective_fee_paise)}</Text>
-                  <Text style={{ fontWeight: '700', color: item.seats.available_seats > 0 ? theme.success : theme.danger }}>
-                    {item.seats.available_seats > 0 ? `${item.seats.available_seats} seats left` : 'Waitlist'}
+                  <Text style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
+                    {formatCollegeTime(item.start_at, tz)} · {item.venue}
                   </Text>
-                </View>
-              </LiquidGlassCard>
-            </TouchableOpacity>
-          )}
+                  <View style={styles.listFooter}>
+                    <Text style={{ fontWeight: '800', color: theme.text }}>
+                      {formatRupees(item.price_paise, item.currency)}
+                    </Text>
+                    <Text style={{ fontWeight: '700', color: item.seats_remaining > 0 ? theme.success : theme.danger }}>
+                      {item.seats_remaining > 0
+                        ? `${item.seats_remaining}/${item.capacity} seats left`
+                        : item.waitlist_enabled
+                          ? `Waitlist (${item.waitlist_count})`
+                          : 'Sold out'}
+                    </Text>
+                  </View>
+                </LiquidGlassCard>
+              </TouchableOpacity>
+            );
+          }}
         />
       ) : (
-        /* INTERACTIVE EDGE-ON 3D GESTURE STAGE — SELECTED CAPSULE AT ~78% WIDTH */
         <View
           style={styles.wheelStage}
           {...panResponder.panHandlers}
@@ -637,14 +742,13 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
               }
             : {})}
         >
-          {/* Prominent 78%-width Liquid Glass Event Panel Visually Framed Inside Foreground Capsule */}
           {currentEvent && (
             <Animated.View style={[styles.capsuleHudContainer, { transform: [{ scale: zoomScale }] }]}>
               <TouchableOpacity
                 activeOpacity={0.94}
                 onPress={() => handlePodZoomOpen(currentEvent.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`Capsule ${activeIdx + 1} of ${events.length}: ${currentEvent.title} by ${currentEvent.club_name}. Tap to dive into capsule and book.`}
+                accessibilityLabel={`Capsule ${activeIdx + 1} of ${events.length}: ${currentEvent.title} by ${currentEvent.club_name || 'Club'}. Tap to open.`}
               >
                 <LiquidGlassCard
                   isDark={theme.isDark}
@@ -653,20 +757,19 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                   accentBorder={badgeColor || (theme.isDark ? 'rgba(251, 191, 36, 0.62)' : 'rgba(2, 132, 199, 0.50)')}
                   contentStyle={{ padding: 15 }}
                 >
-                  {/* Club Color Chip, Pod Index, Status Badge & Bookmark */}
                   <View style={styles.podHeader}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                      <View style={[styles.clubDot, { backgroundColor: currentEvent.club_accent_color || theme.primary }]} />
+                      <View style={[styles.clubDot, { backgroundColor: currentEvent.accent_color || theme.primary }]} />
                       <Text
                         style={{
                           fontSize: 10.5,
                           fontWeight: '900',
                           letterSpacing: 0.7,
-                          color: currentEvent.club_accent_color || theme.primary,
+                          color: currentEvent.accent_color || theme.primary,
                         }}
                         numberOfLines={1}
                       >
-                        POD {String(activeIdx + 1).padStart(2, '0')} · {currentEvent.club_name.toUpperCase()}
+                        POD {String(activeIdx + 1).padStart(2, '0')} · {(currentEvent.club_name || 'CLUB').toUpperCase()}
                       </Text>
                     </View>
                     {resolvedBadge && (
@@ -675,7 +778,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                       </View>
                     )}
                     <TouchableOpacity
-                      onPress={() => toggleBookmark(currentEvent)}
+                      onPress={() => void toggleBookmark(currentEvent)}
                       style={{ paddingLeft: 6, minWidth: 28, minHeight: 28, alignItems: 'center', justifyContent: 'center' }}
                       accessibilityLabel={currentEvent.is_bookmarked ? 'Remove bookmark' : 'Bookmark event'}
                     >
@@ -694,21 +797,20 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                   <View style={styles.podMetaRow}>
                     <Ionicons name="calendar-outline" size={13.5} color={theme.accent} />
                     <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted }}>
-                      {formatCollegeTime(currentEvent.start_at, currentEvent.college_timezone)}
+                      {formatCollegeTime(currentEvent.start_at, tz)}
                     </Text>
                   </View>
                   <View style={styles.podMetaRow}>
                     <Ionicons name="location-outline" size={13.5} color={theme.primary} />
                     <Text style={{ fontSize: 11.5, color: theme.textMuted }} numberOfLines={1}>
                       {currentEvent.venue} ·{' '}
-                      {currentEvent.participation_type === 'team'
+                      {currentEvent.is_team_event
                         ? `Team (${currentEvent.team_min_size}-${currentEvent.team_max_size})`
                         : 'Individual'}
-                      {currentEvent.od_enabled ? ' · OD ✓' : ''}
+                      {currentEvent.od_eligible ? ' · OD ✓' : ''}
                     </Text>
                   </View>
 
-                  {/* Real Proportional Capsule Occupancy Indicator (never invented!) */}
                   <View style={styles.occupancyRow}>
                     <View style={{ flexDirection: 'row', gap: 3, alignItems: 'center' }}>
                       {Array.from({ length: occupancyDots.total }).map((_, idx) => (
@@ -720,11 +822,11 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                         />
                       ))}
                       <Text style={{ fontSize: 10, fontWeight: '700', color: theme.textMuted, marginLeft: 4 }}>
-                        {currentEvent.seats.available_seats > 0
-                          ? `${currentEvent.seats.available_seats}/${currentEvent.seats.usable_seats} open`
+                        {currentEvent.seats_remaining > 0
+                          ? `${currentEvent.seats_remaining}/${currentEvent.capacity} open`
                           : currentEvent.waitlist_enabled
-                          ? `Waitlist (${currentEvent.seats.waitlist_waiting_count})`
-                          : 'Sold Out'}
+                            ? `Waitlist (${currentEvent.waitlist_count})`
+                            : 'Sold Out'}
                       </Text>
                     </View>
                   </View>
@@ -732,7 +834,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                   <View style={[styles.podFooter, { borderTopColor: theme.border }]}>
                     <View style={styles.pricePill}>
                       <Text style={{ fontSize: 14, fontWeight: '900', color: theme.text }}>
-                        {formatRupees(currentEvent.effective_fee_paise)}
+                        {formatRupees(currentEvent.price_paise, currentEvent.currency)}
                       </Text>
                     </View>
                     <View style={[styles.boardPodCta, { backgroundColor: theme.primary }]}>
@@ -745,7 +847,6 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
             </Animated.View>
           )}
 
-          {/* Right Vertical Wheel Stepper & Pod Counter (fades during spin) */}
           <Animated.View style={[styles.wheelNavControls, { opacity: chromeOpacity }]}>
             <LiquidGlassPill
               isDark={theme.isDark}
@@ -792,24 +893,26 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
             <Text style={[styles.filterHeading, { color: theme.textMuted }]}>CATEGORY</Text>
             <View style={styles.chipWrap}>
-              {TAGS.map((t) => (
+              {CATEGORIES.map((c) => (
                 <TouchableOpacity
-                  key={t}
-                  onPress={() => setTag(t)}
-                  style={[styles.filterChip, { backgroundColor: tag === t ? theme.primary : theme.card, borderColor: theme.border }]}
+                  key={c}
+                  onPress={() => setCategory(c)}
+                  style={[styles.filterChip, { backgroundColor: category === c ? theme.primary : theme.card, borderColor: theme.border }]}
                 >
-                  <Text style={{ color: tag === t ? '#FFF' : theme.text, fontWeight: '700', fontSize: 13 }}>{t}</Text>
+                  <Text style={{ color: category === c ? '#FFF' : theme.text, fontWeight: '700', fontSize: 13 }}>{c}</Text>
                 </TouchableOpacity>
               ))}
             </View>
 
             <Text style={[styles.filterHeading, { color: theme.textMuted }]}>PARTICIPATION</Text>
             <View style={styles.chipWrap}>
-              {[
-                { k: null, l: 'Any' },
-                { k: 'individual', l: 'Individual' },
-                { k: 'team', l: 'Team' },
-              ].map((o) => (
+              {(
+                [
+                  { k: null, l: 'Any' },
+                  { k: 'individual', l: 'Individual' },
+                  { k: 'team', l: 'Team' },
+                ] as const
+              ).map((o) => (
                 <TouchableOpacity
                   key={String(o.k)}
                   onPress={() => setPartType(o.k)}
@@ -822,11 +925,13 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
 
             <Text style={[styles.filterHeading, { color: theme.textMuted }]}>PRICE & AVAILABILITY</Text>
             <View style={styles.chipWrap}>
-              {[
-                { k: null, l: 'All Prices' },
-                { k: 'free', l: 'Free' },
-                { k: 'paid', l: 'Paid' },
-              ].map((o) => (
+              {(
+                [
+                  { k: null, l: 'All Prices' },
+                  { k: 'free', l: 'Free' },
+                  { k: 'paid', l: 'Paid' },
+                ] as const
+              ).map((o) => (
                 <TouchableOpacity
                   key={String(o.k)}
                   onPress={() => setPriceFilter(o.k)}
@@ -844,12 +949,14 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
             </View>
 
             <View style={styles.chipWrap}>
-              {[
-                { k: null, l: 'Any Availability' },
-                { k: 'open', l: 'Seats Open' },
-                { k: 'filling_fast', l: 'Filling Fast' },
-                { k: 'waitlist', l: 'Waitlist' },
-              ].map((o) => (
+              {(
+                [
+                  { k: null, l: 'Any Availability' },
+                  { k: 'open', l: 'Seats Open' },
+                  { k: 'filling_fast', l: 'Filling Fast' },
+                  { k: 'waitlist', l: 'Waitlist' },
+                ] as const
+              ).map((o) => (
                 <TouchableOpacity
                   key={String(o.k)}
                   onPress={() => setAvailFilter(o.k)}
@@ -874,7 +981,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
                 style={[styles.modalBtn, { flex: 2, backgroundColor: theme.primary }]}
                 onPress={() => {
                   setShowFilters(false);
-                  fetchEvents(true);
+                  void fetchEvents(true);
                 }}
               >
                 <Text style={{ color: '#FFF', fontWeight: '800' }}>Apply & Spin Wheel</Text>
@@ -910,6 +1017,18 @@ const styles = StyleSheet.create({
   kicker: { fontSize: 8.5, fontWeight: '900', letterSpacing: 0.8 },
   screenTitle: { fontSize: 15.5, fontWeight: '900', marginTop: 1 },
   iconPill: { width: 34, height: 34, paddingHorizontal: 0, paddingVertical: 0, borderRadius: 17 },
+  unreadDot: {
+    position: 'absolute',
+    top: -6,
+    right: -8,
+    minWidth: 15,
+    height: 15,
+    borderRadius: 8,
+    backgroundColor: '#EF4444',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 3,
+  },
   searchInner: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12 },
   stripRow: { gap: 7, paddingVertical: 4 },
   sunArcRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 8, gap: 6 },
@@ -951,12 +1070,7 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
   },
-  // Cleanly anchored below the unobstructed foreground 3D glass capsule with safe clearance from right stepper
-  capsuleHudContainer: {
-    width: '100%',
-    maxWidth: 332,
-    alignSelf: 'center',
-  },
+  capsuleHudContainer: { width: '100%', maxWidth: 332, alignSelf: 'center' },
   podHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 },
   clubDot: { width: 8, height: 8, borderRadius: 4 },
   badge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },

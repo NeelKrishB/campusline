@@ -1,23 +1,36 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
   Modal,
-  Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { apiRequest, formatCollegeTime, formatRupees, getApiBaseUrl, getAccessToken } from '../api/client';
+import { formatCollegeTime, formatRupees, getUserTimezone } from '../api/http';
+import { eventsApi } from '../api/services/eventsApi';
+import { paymentsWalletApi } from '../api/services/paymentsWalletApi';
+import type {
+  EventAnalyticsOut,
+  EventOut,
+  RegistrationOut,
+  SheetVersionOut,
+} from '../api/types';
 import { AuthImage } from '../components/AuthImage';
 import { ParachuteBookingOverlay } from '../components/art/ParachuteBookingOverlay';
-import { PaymentOrderPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
+import { QrCameraScannerModal } from '../components/QrCameraScannerModal';
+import { CheckoutModalPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
+import { ScannerRosterModal } from '../components/ScannerRosterModal';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
+import { useDebouncedValue, useLatestAsyncController } from '../hooks/useDebouncedValue';
 import { useTheme } from '../theme/ThemeContext';
+import { CreateEventModal } from './CreateEventModal';
 
 interface Props {
   eventId: string | null;
@@ -36,200 +49,267 @@ export const EventDetailModal: React.FC<Props> = ({
 }) => {
   const { theme } = useTheme();
   const { user } = useAuth();
-  const [ev, setEv] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const [tab, setTab] = useState<'details' | 'sheet' | 'scanner' | 'ledger'>('details');
+  const { responsibilities, bumpDomain } = useSync();
+  const tz = getUserTimezone(user);
 
-  // Registration state
-  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [ev, setEv] = useState<EventOut | null>(null);
+  const [myReg, setMyReg] = useState<RegistrationOut | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [tab, setTab] = useState<'details' | 'sheet' | 'scanner' | 'analytics'>('details');
+
+  // Student registration answers
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
 
-  // Payment & Parachute animation state
-  const [checkoutOrder, setCheckoutOrder] = useState<PaymentOrderPayload | null>(null);
-  const [holdUntil, setHoldUntil] = useState<string | null>(null);
+  // Payment & 3D Parachute Confirmation (strictly gated on server `status === "confirmed"`!)
+  const [checkoutPayload, setCheckoutPayload] = useState<CheckoutModalPayload | null>(null);
   const [showParachute, setShowParachute] = useState(false);
 
   // Host Sheet & Versions
-  const [sheet, setSheet] = useState<any>(null);
-  const [versions, setVersions] = useState<any[]>([]);
-  const [manualName, setManualName] = useState('');
-  const [manualRegNo, setManualRegNo] = useState('');
-  const [blockSeatsVal, setBlockSeatsVal] = useState('0');
+  const [sheetSearch, setSheetSearch] = useState('');
+  const debouncedSheetSearch = useDebouncedValue(sheetSearch, 250);
+  const [sheetRows, setSheetRows] = useState<RegistrationOut[]>([]);
+  const [versions, setVersions] = useState<SheetVersionOut[]>([]);
+  const [snapshotNote, setSnapshotNote] = useState('');
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [editingNote, setEditingNote] = useState('');
+  const [editingOd, setEditingOd] = useState(false);
+  const sheetSearchCtrl = useLatestAsyncController();
 
-  // QR Scanner & OD Sheet
-  const [qrInput, setQrInput] = useState('');
-  const [scanPreview, setScanPreview] = useState<any>(null);
-  const [rejectReason, setRejectReason] = useState('');
-  const [manualQuery, setManualQuery] = useState('');
-  const [manualResults, setManualResults] = useState<any[]>([]);
-  const [odSheet, setOdSheet] = useState<any>(null);
+  // Analytics (count-only in Backend V1 — replaces removed Revenue Ledger)
+  const [analytics, setAnalytics] = useState<EventAnalyticsOut | null>(null);
 
-  // Ledger & Host Controls
-  const [ledger, setLedger] = useState<any>(null);
+  // Nested modals (Live QR Scanner, Scanner Roster, Edit Event)
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [showScannerRoster, setShowScannerRoster] = useState(false);
+  const [showEditEvent, setShowEditEvent] = useState(false);
+
+  const clubResp = useMemo(() => {
+    if (!ev || !responsibilities) return null;
+    return responsibilities.club_roles.find((r) => r.club_id === ev.club_id) || null;
+  }, [ev, responsibilities]);
+
+  const canManageEvent = useMemo(() => {
+    if (!ev || !user) return false;
+    if (user.role === 'college_admin') return true;
+    if (clubResp) {
+      if (['faculty_coordinator', 'club_head'].includes(clubResp.role)) return true;
+      if (
+        clubResp.effective_capabilities.includes('manage_events') ||
+        clubResp.effective_capabilities.includes('create_activity')
+      ) {
+        return true;
+      }
+    }
+    return Boolean(
+      responsibilities?.vertical_memberships.some(
+        (v) =>
+          v.club_id === ev.club_id &&
+          (v.delegated_permissions?.manage_events || v.delegated_permissions?.create_activity)
+      )
+    );
+  }, [ev, user, clubResp, responsibilities]);
+
+  const canViewHostTabs = useMemo(() => {
+    if (!ev || !user) return false;
+    if (canManageEvent) return true;
+    if (clubResp?.role === 'faculty_advisor') return true;
+    return Boolean(responsibilities?.event_scanner_duties.some((d) => d.event_id === ev.id));
+  }, [ev, user, canManageEvent, clubResp, responsibilities]);
+
+  const canScanThisEvent = useMemo(() => {
+    if (!ev || !user || user.role === 'college_admin') return false;
+    if (responsibilities?.event_scanner_duties.some((d) => d.event_id === ev.id)) return true;
+    if (clubResp?.effective_capabilities.includes('scan_qr')) return true;
+    return false;
+  }, [ev, user, responsibilities, clubResp]);
 
   const loadEvent = useCallback(async () => {
     if (!eventId) return;
     setLoading(true);
     try {
-      const data = await apiRequest(`/api/events/${eventId}`);
+      const data = await eventsApi.getEvent(eventId);
       setEv(data);
-      setBlockSeatsVal(String(data.seats?.blocked_seats ?? 0));
+      if (user?.role === 'student') {
+        try {
+          const regs = await paymentsWalletApi.getMyRegistrations();
+          const match = regs.find((r) => r.event_id === eventId) || null;
+          setMyReg(match);
+        } catch {
+          setMyReg(null);
+        }
+      } else {
+        setMyReg(null);
+      }
     } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message });
+      setBanner({ kind: 'error', text: e.message || 'Could not load event details.' });
     } finally {
       setLoading(false);
     }
-  }, [eventId]);
+  }, [eventId, user?.role]);
 
   useEffect(() => {
     if (eventId) {
       setTab('details');
       setBanner(null);
-      setAcceptedTerms(false);
-      loadEvent();
+      setAnswers({});
+      setSheetSearch('');
+      void loadEvent();
     }
   }, [eventId, loadEvent]);
 
-  const loadHostTab = async (nextTab: 'sheet' | 'scanner' | 'ledger') => {
-    setTab(nextTab);
-    if (!eventId) return;
-    try {
-      if (nextTab === 'sheet') {
-        const [s, v] = await Promise.all([
-          apiRequest(`/api/events/${eventId}/sheet`),
-          apiRequest(`/api/events/${eventId}/sheet/versions`),
-        ]);
-        setSheet(s);
-        setVersions(v);
-      } else if (nextTab === 'scanner') {
-        const [od, m] = await Promise.all([
-          apiRequest(`/api/events/${eventId}/od-sheet`),
-          apiRequest(`/api/events/${eventId}/scan/manual-search?q=`),
-        ]);
-        setOdSheet(od);
-        setManualResults(m);
-      } else if (nextTab === 'ledger') {
-        const l = await apiRequest(`/api/events/${eventId}/ledger`);
-        setLedger(l);
+  const loadHostTab = useCallback(
+    async (nextTab: 'sheet' | 'scanner' | 'analytics', qOverride?: string) => {
+      setTab(nextTab);
+      if (!eventId) return;
+      try {
+        if (nextTab === 'sheet') {
+          const { signal, isLatest } = sheetSearchCtrl.next();
+          const [rows, vers] = await Promise.all([
+            eventsApi.listRegistrations(eventId, qOverride ?? debouncedSheetSearch, signal),
+            eventsApi.listSheetVersions(eventId),
+          ]);
+          if (isLatest()) {
+            setSheetRows(rows);
+            setVersions(vers);
+          }
+        } else if (nextTab === 'analytics') {
+          const a = await eventsApi.getAnalytics(eventId);
+          setAnalytics(a);
+        }
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') {
+          setBanner({ kind: 'error', text: e.message || 'Could not load host data.' });
+        }
       }
-    } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message });
-    }
-  };
+    },
+    [eventId, debouncedSheetSearch]
+  );
 
+  useEffect(() => {
+    if (eventId && tab === 'sheet') {
+      void loadHostTab('sheet', debouncedSheetSearch);
+    }
+  }, [debouncedSheetSearch, eventId, tab]);
+
+  /**
+   * Backend V1 unified registration & auto-waitlist handler (`POST /api/v1/events/{id}/register`).
+   * Strictly branches on Backend V1 `RegistrationOut.status`!
+   * Parachute launches ONLY when `res.status === "confirmed"`.
+   */
   const handleRegister = async () => {
     if (!ev) return;
     setBanner(null);
-    if (!acceptedTerms) {
-      setBanner({ kind: 'error', text: 'Please read and accept the cancellation & refund terms first.' });
-      return;
+    for (const q of ev.form_schema_json || []) {
+      const k = String(q.key || '');
+      if (q.required && !(answers[k] || '').trim()) {
+        setBanner({ kind: 'error', text: `Please complete required field: ${q.label || k}` });
+        return;
+      }
     }
     setBusy(true);
     try {
-      const res = await apiRequest(`/api/events/${ev.id}/register`, {
-        method: 'POST',
-        body: { accepted_terms: true, form_answers: answers },
-      });
-      if (res.confirmed) {
-        // Free event confirmed on server -> launch signature 3.6s Parachute Booking Confirmation!
+      const res = await eventsApi.register(ev.id, { answers_json: answers });
+      setMyReg(res);
+      if (res.status === 'confirmed') {
+        // Launch signature 3.6s 3D Parachute! Defer parent refresh until onFinish for locked 60 FPS!
         setShowParachute(true);
+      } else if (res.status === 'pending_payment' && res.payment_order) {
+        setCheckoutPayload({
+          kind: 'event',
+          title: ev.title,
+          order: res.payment_order,
+          reservationExpiresAt: res.reservation_expires_at,
+        });
+      } else if (res.status === 'waitlisted') {
+        setBanner({
+          kind: 'ok',
+          text: 'This event is currently full — you have been added to the Waitlist automatically. No payment is taken until a seat opens.',
+        });
         await loadEvent();
         onChanged();
-      } else if (res.payment_required && res.payment) {
-        setHoldUntil(res.hold_expires_at);
-        setCheckoutOrder(res.payment);
+      } else {
+        setBanner({ kind: 'ok', text: `Registration status: ${res.status}` });
+        await loadEvent();
+        onChanged();
       }
     } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message || 'Registration failed' });
+      setBanner({ kind: 'error', text: e.message || 'Registration failed.' });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleJoinWaitlist = async () => {
+  const handleAcceptWaitlistOffer = async () => {
     if (!ev) return;
     setBusy(true);
     setBanner(null);
     try {
-      const res = await apiRequest(`/api/events/${ev.id}/waitlist/join`, { method: 'POST' });
-      // Waitlist shows simple clean confirmation — NO parachute jump!
-      setBanner({ kind: 'ok', text: `You're on the waitlist (Position #${res.position}). No payment required until a seat opens.` });
-      await loadEvent();
-      onChanged();
-    } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRespondWaitlist = async (decision: 'accept' | 'decline') => {
-    if (!ev?.my_waitlist) return;
-    setBusy(true);
-    setBanner(null);
-    try {
-      const res = await apiRequest(`/api/waitlist/${ev.my_waitlist.id}/respond`, {
-        method: 'POST',
-        body: { decision, accepted_terms: true, form_answers: answers },
-      });
-      if (decision === 'accept' && res.confirmed) {
+      const res = await eventsApi.acceptWaitlistOffer(ev.id);
+      setMyReg(res);
+      if (res.status === 'confirmed') {
         setShowParachute(true);
-      } else if (decision === 'accept' && res.payment_required) {
-        setHoldUntil(res.hold_expires_at);
-        setCheckoutOrder(res.payment);
+      } else if (res.status === 'pending_payment' && res.payment_order) {
+        setCheckoutPayload({
+          kind: 'event',
+          title: ev.title,
+          order: res.payment_order,
+          reservationExpiresAt: res.reservation_expires_at,
+        });
       } else {
-        setBanner({ kind: 'ok', text: 'Waitlist offer declined — offered to the next student in line.' });
+        await loadEvent();
+        onChanged();
       }
-      await loadEvent();
-      onChanged();
     } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message });
+      setBanner({ kind: 'error', text: e.message || 'Could not accept waitlist offer.' });
     } finally {
       setBusy(false);
     }
   };
 
   const handleCancelMyReg = async () => {
-    if (!ev?.my_registration) return;
+    const regId = myReg?.id || ev?.my_registration_id;
+    if (!ev || !regId) return;
     setBusy(true);
     setBanner(null);
     try {
-      const res = await apiRequest(`/api/registrations/${ev.my_registration.id}/cancel`, { method: 'POST' });
+      const res = await eventsApi.cancelRegistration(ev.id, regId);
+      setMyReg(res);
       setBanner({
         kind: 'ok',
-        text: `Registration cancelled (${res.refund_status === 'refunded' ? `Refund ${res.refund_id} initiated` : res.refund_status}).`,
+        text:
+          res.status === 'refunded'
+            ? 'Registration cancelled and refund initiated.'
+            : `Registration updated to "${res.status}".`,
       });
       await loadEvent();
       onChanged();
+      bumpDomain('events', 'wallet');
     } catch (e: any) {
-      setBanner({ kind: 'error', text: e.message });
+      setBanner({ kind: 'error', text: e.message || 'Cancellation failed.' });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleExportDownload = async (endpoint: string) => {
-    const token = await getAccessToken();
-    if (Platform.OS === 'web') {
-      const res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = endpoint.includes('xlsx') ? 'campusline_export.xlsx' : 'campusline_export.csv';
-      a.click();
-    } else {
-      Linking.openURL(`${getApiBaseUrl()}${endpoint}`);
+  const handleExport = async (kind: 'csv' | 'xlsx' | 'od') => {
+    if (!ev) return;
+    setBanner(null);
+    const slug = ev.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || 'event';
+    try {
+      if (kind === 'csv') await eventsApi.exportRegistrationsCsv(ev.id, slug);
+      else if (kind === 'xlsx') await eventsApi.exportRegistrationsXlsx(ev.id, slug);
+      else await eventsApi.exportOdCsv(ev.id, slug);
+      setBanner({ kind: 'ok', text: `Exported ${kind.toUpperCase()} successfully.` });
+    } catch (e: any) {
+      setBanner({ kind: 'error', text: e.message || 'Export failed.' });
     }
   };
 
   if (!eventId) return null;
+
+  const myStatus = myReg?.status || ev?.my_registration_status || null;
 
   return (
     <Modal visible={Boolean(eventId)} animationType="slide" onRequestClose={onClose}>
@@ -240,27 +320,35 @@ export const EventDetailModal: React.FC<Props> = ({
             <Ionicons name="arrow-back" size={22} color={theme.text} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.club_accent_color || theme.primary }}>
-              {ev?.club_name?.toUpperCase() || 'EVENT'}
+            <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.accent_color || theme.primary }}>
+              {(ev?.club_name || 'EVENT').toUpperCase()}
             </Text>
             <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }} numberOfLines={1}>
               {ev?.title || 'Loading...'}
             </Text>
           </View>
+          {canManageEvent && ev && (
+            <TouchableOpacity
+              onPress={() => setShowEditEvent(true)}
+              style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
+            >
+              <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Edit</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
-        {/* Host Sub-Tabs if user is Coordinator or Advisor of this club */}
-        {ev && (ev.can_manage || ev.my_club_role === 'advisor') && (
+        {/* Host / Scanner Sub-Tabs */}
+        {ev && canViewHostTabs && (
           <View style={[styles.subTabRow, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
             {[
               { k: 'details', l: 'Details' },
-              { k: 'sheet', l: 'Sheet & Versions' },
+              { k: 'sheet', l: 'Sheet' },
               { k: 'scanner', l: 'QR & OD' },
-              { k: 'ledger', l: 'Ledger' },
+              { k: 'analytics', l: 'Analytics' },
             ].map((t) => (
               <TouchableOpacity
                 key={t.k}
-                onPress={() => (t.k === 'details' ? setTab('details') : loadHostTab(t.k as any))}
+                onPress={() => (t.k === 'details' ? setTab('details') : void loadHostTab(t.k as any))}
                 style={[styles.subTab, tab === t.k && { borderBottomColor: theme.primary, borderBottomWidth: 2.5 }]}
               >
                 <Text style={{ fontWeight: '800', fontSize: 12.5, color: tab === t.k ? theme.primary : theme.textMuted }}>
@@ -276,7 +364,7 @@ export const EventDetailModal: React.FC<Props> = ({
             <ActivityIndicator size="large" color={theme.primary} />
           </View>
         ) : (
-          <ScrollView contentContainerStyle={styles.body}>
+          <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
             {banner && (
               <View
                 style={[
@@ -290,63 +378,75 @@ export const EventDetailModal: React.FC<Props> = ({
               </View>
             )}
 
-            {/* TAB 1: EVENT DETAILS & REGISTRATION */}
+            {/* TAB 1: EVENT DETAILS & STUDENT REGISTRATION */}
             {tab === 'details' && (
               <View style={{ gap: 14 }}>
+                {ev.has_poster && (
+                  <AuthImage
+                    path={eventsApi.getPosterPath(ev.id)}
+                    style={{ width: '100%', height: 210, borderRadius: 22 }}
+                    resizeMode="cover"
+                  />
+                )}
+
                 <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-                    {(ev.tags || []).map((t: string) => (
-                      <View key={t} style={[styles.tagChip, { backgroundColor: theme.primarySoft }]}>
-                        <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11 }}>{t}</Text>
-                      </View>
-                    ))}
-                    {ev.od_enabled && (
+                    <View style={[styles.tagChip, { backgroundColor: theme.primarySoft }]}>
+                      <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11 }}>{ev.category}</Text>
+                    </View>
+                    <View style={[styles.tagChip, { backgroundColor: 'rgba(14,165,233,0.14)' }]}>
+                      <Text style={{ color: '#0284C7', fontWeight: '800', fontSize: 11 }}>
+                        {ev.delivery_mode.toUpperCase()}
+                      </Text>
+                    </View>
+                    {ev.od_eligible && (
                       <View style={[styles.tagChip, { backgroundColor: 'rgba(16,185,129,0.16)' }]}>
                         <Text style={{ color: '#059669', fontWeight: '800', fontSize: 11 }}>OD + Signed QR</Text>
                       </View>
                     )}
                     <View style={[styles.tagChip, { backgroundColor: 'rgba(245,158,11,0.16)' }]}>
                       <Text style={{ color: '#D97706', fontWeight: '800', fontSize: 11 }}>
-                        {ev.participation_type === 'team'
-                          ? `Team (${ev.team_min_size}-${ev.team_max_size}) · ${ev.team_payment_mode === 'leader_pays' ? 'Leader Pays' : 'Per Member'}`
-                          : 'Individual'}
+                        {ev.is_team_event ? `Team (${ev.team_min_size}-${ev.team_max_size})` : 'Individual'}
                       </Text>
                     </View>
+                    {ev.is_cancelled && (
+                      <View style={[styles.tagChip, { backgroundColor: 'rgba(239,68,68,0.18)' }]}>
+                        <Text style={{ color: '#EF4444', fontWeight: '900', fontSize: 11 }}>CANCELLED</Text>
+                      </View>
+                    )}
                   </View>
 
-                  <Text style={{ color: theme.text, fontSize: 14, lineHeight: 21 }}>{ev.description}</Text>
+                  <Text style={{ color: theme.text, fontSize: 14, lineHeight: 21 }}>
+                    {ev.description || 'No description provided.'}
+                  </Text>
+
+                  {ev.eligibility_text ? (
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5, marginTop: 8 }}>
+                      Eligibility: {ev.eligibility_text}
+                    </Text>
+                  ) : null}
 
                   <View style={styles.metaGrid}>
                     <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
-                      🕒 {formatCollegeTime(ev.start_at, ev.college_timezone, 'full')}
+                      Start: {formatCollegeTime(ev.start_at, tz, 'full')}
                     </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>📍 {ev.venue}</Text>
                     <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
-                      🎟 {formatRupees(ev.effective_fee_paise)} · {ev.seats.available_seats} of {ev.seats.usable_seats} seats open
-                      {ev.seats.held_seats > 0 ? ` (${ev.seats.held_seats} payment in progress)` : ''}
+                      End: {formatCollegeTime(ev.end_at, tz, 'full')}
                     </Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12 }}>
-                      ⏳ Reg closes: {formatCollegeTime(ev.reg_close_at, ev.college_timezone)}
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>Venue: {ev.venue}</Text>
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                      Fee: {formatRupees(ev.price_paise, ev.currency)} · {ev.seats_remaining} of {ev.capacity} seats remaining
+                      {ev.waitlist_count > 0 ? ` · ${ev.waitlist_count} waitlisted` : ''}
                     </Text>
-                  </View>
-
-                  {/* Host-defined Key Dates */}
-                  {ev.key_dates?.length > 0 && (
-                    <View style={[styles.keyDatesBox, { borderColor: theme.border }]}>
-                      <Text style={{ fontWeight: '900', fontSize: 12, color: theme.accent, marginBottom: 6 }}>
-                        KEY DATES & MILESTONES
+                    {ev.reg_close_at && (
+                      <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                        Registration closes: {formatCollegeTime(ev.reg_close_at, tz)}
                       </Text>
-                      {ev.key_dates.map((kd: any, idx: number) => (
-                        <Text key={idx} style={{ fontSize: 12.5, color: theme.text, marginBottom: 3 }}>
-                          • {kd.label}: {formatCollegeTime(kd.date, ev.college_timezone)} {kd.note ? `(${kd.note})` : ''}
-                        </Text>
-                      ))}
-                    </View>
-                  )}
+                    )}
+                  </View>
                 </View>
 
-                {/* Look for Teammates (Students ONLY — never shown to faculty/management!) */}
-                {ev.participation_type === 'team' && user?.role === 'student' && (
+                {ev.is_team_event && user?.role === 'student' && (
                   <TouchableOpacity
                     onPress={() => onOpenTeammates(ev.id)}
                     style={[styles.teammateBanner, { backgroundColor: '#7C3AED' }]}
@@ -355,35 +455,31 @@ export const EventDetailModal: React.FC<Props> = ({
                     <View style={{ flex: 1 }}>
                       <Text style={{ color: '#FFF', fontWeight: '900', fontSize: 15 }}>Look for Teammates</Text>
                       <Text style={{ color: '#EDE9FE', fontSize: 12 }}>
-                        Find squad members ({ev.team_min_size}–{ev.team_max_size} per team), send requests & join instantly
+                        Find squad members ({ev.team_min_size}–{ev.team_max_size} per team)
                       </Text>
                     </View>
                     <Ionicons name="chevron-forward" size={20} color="#FFF" />
                   </TouchableOpacity>
                 )}
 
-                {/* External Registration Link Option */}
+                {/* External Portal OR Student Registration */}
                 {ev.external_reg_url ? (
                   <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.primary }]}>
                     <Text style={{ fontWeight: '800', color: theme.text, marginBottom: 6 }}>External Registration Portal</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12.5, marginBottom: 12 }}>
-                      This event collects registrations on an external website.
-                    </Text>
                     <TouchableOpacity
                       style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-                      onPress={() => Linking.openURL(ev.external_reg_url)}
+                      onPress={() => void Linking.openURL(ev.external_reg_url!)}
                     >
                       <Text style={styles.primaryBtnText}>Open External Link</Text>
                     </TouchableOpacity>
                   </View>
-                ) : user?.role === 'student' ? (
-                  /* Student Registration / Cancellation / Waitlist Panel */
-                  <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                    {ev.my_registration?.status === 'confirmed' ? (
+                ) : user?.role === 'student' && !ev.is_cancelled ? (
+                  <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 12 }]}>
+                    {myStatus === 'confirmed' ? (
                       <View style={{ gap: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                           <Ionicons name="checkmark-circle" size={24} color="#059669" />
-                          <Text style={{ fontSize: 17, fontWeight: '900', color: '#059669' }}>You’re Registered!</Text>
+                          <Text style={{ fontSize: 17, fontWeight: '900', color: '#059669' }}>Registration Confirmed</Text>
                         </View>
                         <TouchableOpacity
                           style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
@@ -392,312 +488,314 @@ export const EventDetailModal: React.FC<Props> = ({
                             onOpenWallet();
                           }}
                         >
-                          <Text style={styles.primaryBtnText}>Open Ticket in Wallet</Text>
+                          <Text style={styles.primaryBtnText}>Open Boarding Pass in Wallet</Text>
                         </TouchableOpacity>
-                        {ev.terms.student_can_cancel && (
+                        <TouchableOpacity
+                          style={[styles.outlineBtn, { borderColor: theme.danger }]}
+                          onPress={() => void handleCancelMyReg()}
+                          disabled={busy}
+                        >
+                          <Text style={{ color: theme.danger, fontWeight: '800' }}>
+                            Cancel Registration ({ev.refund_allowed ? `Refundable up to ${ev.refund_cutoff_hours}h before` : 'Non-Refundable'})
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : myStatus === 'pending_payment' ? (
+                      <View style={{ gap: 10 }}>
+                        <Text style={{ fontSize: 16, fontWeight: '900', color: '#7C3AED' }}>
+                          Payment Pending — Seat Reserved
+                        </Text>
+                        {myReg?.reservation_expires_at && (
+                          <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                            Reservation expires {formatCollegeTime(myReg.reservation_expires_at, tz)}.
+                          </Text>
+                        )}
+                        {myReg?.payment_order ? (
                           <TouchableOpacity
-                            style={[styles.outlineBtn, { borderColor: theme.danger }]}
-                            onPress={handleCancelMyReg}
-                            disabled={busy}
+                            style={[styles.primaryBtn, { backgroundColor: '#2563EB' }]}
+                            onPress={() =>
+                              setCheckoutPayload({
+                                kind: 'event',
+                                title: ev.title,
+                                order: myReg.payment_order!,
+                                reservationExpiresAt: myReg.reservation_expires_at,
+                              })
+                            }
                           >
-                            <Text style={{ color: theme.danger, fontWeight: '800' }}>
-                              Cancel Registration ({ev.terms.student_cancel_refundable ? 'Refundable' : 'Non-Refundable'})
+                            <Text style={styles.primaryBtnText}>
+                              Complete Payment ({formatRupees(myReg.amount_paise, ev.currency)})
                             </Text>
                           </TouchableOpacity>
+                        ) : (
+                          <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                            Check Wallet or cancel and re-register if your payment session closed.
+                          </Text>
                         )}
+                        <TouchableOpacity
+                          style={[styles.outlineBtn, { borderColor: theme.danger }]}
+                          onPress={() => void handleCancelMyReg()}
+                          disabled={busy}
+                        >
+                          <Text style={{ color: theme.danger, fontWeight: '800' }}>Cancel Held Seat</Text>
+                        </TouchableOpacity>
                       </View>
-                    ) : ev.my_waitlist?.status === 'offered' ? (
+                    ) : myStatus === 'waitlist_offered' ? (
                       <View style={{ gap: 10 }}>
                         <Text style={{ fontSize: 16, fontWeight: '900', color: '#059669' }}>
-                          Seat Offered to You from Waitlist!
+                          Seat Offered from Waitlist!
+                        </Text>
+                        {myReg?.reservation_expires_at && (
+                          <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                            Respond before {formatCollegeTime(myReg.reservation_expires_at, tz)}.
+                          </Text>
+                        )}
+                        <TouchableOpacity
+                          style={[styles.primaryBtn, { backgroundColor: '#059669' }]}
+                          onPress={() => void handleAcceptWaitlistOffer()}
+                          disabled={busy}
+                        >
+                          <Text style={styles.primaryBtnText}>Accept Offered Seat</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.outlineBtn, { borderColor: theme.danger }]}
+                          onPress={() => void handleCancelMyReg()}
+                          disabled={busy}
+                        >
+                          <Text style={{ color: theme.danger, fontWeight: '800' }}>Decline / Leave Waitlist</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : myStatus === 'waitlisted' ? (
+                      <View style={{ gap: 10 }}>
+                        <Text style={{ fontSize: 16, fontWeight: '900', color: '#8B5CF6' }}>
+                          You Are on the Waitlist
                         </Text>
                         <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
-                          Offer expires at {formatCollegeTime(ev.my_waitlist.offer_expires_at, ev.college_timezone)}.
+                          No payment is taken while waitlisted. You’ll be notified immediately if a seat opens.
                         </Text>
-                        <View style={{ flexDirection: 'row', gap: 10 }}>
-                          <TouchableOpacity
-                            style={[styles.primaryBtn, { flex: 1, backgroundColor: '#059669' }]}
-                            onPress={() => handleRespondWaitlist('accept')}
-                            disabled={busy}
-                          >
-                            <Text style={styles.primaryBtnText}>Accept Seat</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={[styles.outlineBtn, { flex: 1, borderColor: theme.danger }]}
-                            onPress={() => handleRespondWaitlist('decline')}
-                            disabled={busy}
-                          >
-                            <Text style={{ color: theme.danger, fontWeight: '800' }}>Decline</Text>
-                          </TouchableOpacity>
-                        </View>
+                        <TouchableOpacity
+                          style={[styles.outlineBtn, { borderColor: theme.danger }]}
+                          onPress={() => void handleCancelMyReg()}
+                          disabled={busy}
+                        >
+                          <Text style={{ color: theme.danger, fontWeight: '800' }}>Leave Waitlist</Text>
+                        </TouchableOpacity>
                       </View>
                     ) : (
                       <View style={{ gap: 12 }}>
-                        {/* Custom Registration Form Questions */}
-                        {(ev.custom_form_schema || []).map((q: any) => (
-                          <View key={q.key}>
-                            <Text style={{ fontWeight: '700', fontSize: 12.5, color: theme.text, marginBottom: 4 }}>
-                              {q.label} {q.required ? '*' : ''}
-                            </Text>
-                            <TextInput
-                              value={answers[q.key] || ''}
-                              onChangeText={(txt) => setAnswers((p) => ({ ...p, [q.key]: txt }))}
-                              placeholder="Your answer..."
-                              placeholderTextColor={theme.textMuted}
-                              style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                            />
-                          </View>
-                        ))}
-
-                        {/* Cancellation & Refund Terms + Non-Refundable Warning */}
-                        <View style={[styles.termsBox, { borderColor: ev.terms.host_cancel_refundable ? theme.border : '#DC2626' }]}>
-                          <Text style={{ fontWeight: '900', fontSize: 12, color: theme.text, marginBottom: 4 }}>
-                            CANCELLATION & REFUND TERMS
-                          </Text>
-                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                            • Student cancellation: {ev.terms.student_can_cancel ? (ev.terms.student_cancel_refundable ? 'Allowed (Refundable)' : 'Allowed (Non-refundable)') : 'Not allowed'}
-                          </Text>
-                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                            • Host cancellation: {ev.terms.host_cancel_refundable ? 'Full automatic refund' : 'NON-REFUNDABLE'}
-                          </Text>
-                          {!ev.terms.host_cancel_refundable && (
-                            <View style={styles.nonRefundWarn}>
-                              <Ionicons name="warning" size={16} color="#DC2626" />
-                              <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '800', flex: 1 }}>
-                                Warning: Host cancellations for this event are NON-REFUNDABLE.
+                        {(ev.form_schema_json || []).map((q, idx) => {
+                          const key = String(q.key || `q_${idx}`);
+                          return (
+                            <View key={key}>
+                              <Text style={{ fontWeight: '700', fontSize: 12.5, color: theme.text, marginBottom: 4 }}>
+                                {q.label || key} {q.required ? '*' : ''}
                               </Text>
+                              <TextInput
+                                value={answers[key] || ''}
+                                onChangeText={(txt) => setAnswers((p) => ({ ...p, [key]: txt }))}
+                                placeholder="Your answer..."
+                                placeholderTextColor={theme.textMuted}
+                                style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                              />
                             </View>
-                          )}
+                          );
+                        })}
+
+                        <View style={[styles.termsBox, { borderColor: ev.refund_allowed ? theme.border : '#DC2626' }]}>
+                          <Text style={{ fontWeight: '900', fontSize: 12, color: theme.text }}>
+                            CANCELLATION & REFUND POLICY
+                          </Text>
+                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
+                            {ev.refund_allowed
+                              ? `Refunds allowed up to ${ev.refund_cutoff_hours} hours before event start.`
+                              : 'Paid tickets for this event are NON-REFUNDABLE upon student cancellation.'}
+                          </Text>
                         </View>
 
-                        <TouchableOpacity
-                          onPress={() => setAcceptedTerms((v) => !v)}
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
-                        >
-                          <Ionicons
-                            name={acceptedTerms ? 'checkbox' : 'square-outline'}
-                            size={22}
-                            color={acceptedTerms ? theme.primary : theme.textMuted}
-                          />
-                          <Text style={{ color: theme.text, fontSize: 13, fontWeight: '700', flex: 1 }}>
-                            I have read and accept these cancellation & refund terms
-                          </Text>
-                        </TouchableOpacity>
-
-                        {ev.seats.available_seats > 0 ? (
+                        {ev.seats_remaining > 0 || ev.waitlist_enabled ? (
                           <TouchableOpacity
-                            style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-                            onPress={handleRegister}
+                            style={[
+                              styles.primaryBtn,
+                              { backgroundColor: ev.seats_remaining > 0 ? theme.primary : '#7C3AED' },
+                            ]}
+                            onPress={() => void handleRegister()}
                             disabled={busy}
                           >
                             {busy ? (
                               <ActivityIndicator color="#FFF" />
                             ) : (
                               <Text style={styles.primaryBtnText}>
-                                {ev.effective_fee_paise > 0
-                                  ? `Proceed to Pay ${formatRupees(ev.effective_fee_paise)}`
-                                  : 'Confirm Free Registration'}
+                                {ev.seats_remaining <= 0
+                                  ? 'Join Waitlist (Auto-Waitlist · No Payment Now)'
+                                  : ev.price_paise > 0
+                                    ? `Reserve Seat & Pay ${formatRupees(ev.price_paise, ev.currency)}`
+                                    : 'Confirm Free Registration'}
                               </Text>
                             )}
                           </TouchableOpacity>
-                        ) : ev.waitlist_enabled ? (
-                          <TouchableOpacity
-                            style={[styles.primaryBtn, { backgroundColor: '#EC4899' }]}
-                            onPress={handleJoinWaitlist}
-                            disabled={busy}
-                          >
-                            <Text style={styles.primaryBtnText}>
-                              {ev.my_waitlist ? `On Waitlist (#${ev.my_waitlist.position})` : 'Join Waitlist (No Payment Now)'}
-                            </Text>
-                          </TouchableOpacity>
                         ) : (
-                          <Text style={{ color: theme.danger, fontWeight: '800', textAlign: 'center' }}>Seats Full</Text>
+                          <Text style={{ color: theme.danger, fontWeight: '800', textAlign: 'center' }}>
+                            Event Capacity Reached (Waitlist Disabled)
+                          </Text>
                         )}
                       </View>
                     )}
                   </View>
                 ) : null}
 
-                {/* Host Quick Actions (Cancel Event / Payment Override) */}
-                {ev.can_manage && (
+                {/* Manager Event Danger Action (Delete / Cancel) */}
+                {canManageEvent && !ev.is_cancelled && (
                   <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
-                    <Text style={{ fontWeight: '900', color: theme.text }}>Coordinator Event Controls</Text>
-                    {ev.my_club_role === 'faculty_coordinator' && ev.fee_paise > 0 && (
-                      <TouchableOpacity
-                        style={[styles.outlineBtn, { borderColor: theme.primary }]}
-                        onPress={async () => {
-                          await apiRequest(`/api/events/${ev.id}`, {
-                            method: 'PATCH',
-                            body: { payment_override_enabled: ev.payment_override_enabled === true ? false : true },
-                          });
-                          loadEvent();
+                    <Text style={{ fontWeight: '900', color: theme.text }}>Event Manager Actions</Text>
+                    <TouchableOpacity
+                      style={[styles.outlineBtn, { borderColor: theme.danger }]}
+                      onPress={async () => {
+                        setBusy(true);
+                        try {
+                          const r = await eventsApi.deleteOrCancelEvent(ev.id);
+                          setBanner({ kind: 'ok', text: `Event ${r.result}.` });
                           onChanged();
-                        }}
-                      >
-                        <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 13 }}>
-                          Faculty Payment Override: {ev.payment_override_enabled === true ? 'Enabled (Paid)' : 'Default / Disabled'}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                    {ev.status === 'published' && (
-                      <TouchableOpacity
-                        style={[styles.outlineBtn, { borderColor: theme.danger }]}
-                        onPress={async () => {
-                          await apiRequest(`/api/events/${ev.id}/cancel`, {
-                            method: 'POST',
-                            body: { reason: 'Cancelled by club coordinator' },
-                          });
-                          loadEvent();
-                          onChanged();
-                        }}
-                      >
-                        <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 13 }}>
-                          Cancel Event & Notify All Registered/Waitlisted
-                        </Text>
-                      </TouchableOpacity>
-                    )}
+                          if (r.result === 'deleted') onClose();
+                          else await loadEvent();
+                        } catch (e: any) {
+                          setBanner({ kind: 'error', text: e.message || 'Could not cancel/delete event.' });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      disabled={busy}
+                    >
+                      <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 13 }}>
+                        Cancel / Delete Event
+                      </Text>
+                    </TouchableOpacity>
                   </View>
                 )}
               </View>
             )}
 
-            {/* TAB 2: EDITABLE VERSIONED REGISTRATION SHEET */}
+            {/* TAB 2: REGISTRATION SHEET, SNAPSHOTS & AUTHENTICATED EXPORTS */}
             {tab === 'sheet' && (
               <View style={{ gap: 14 }}>
                 <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text }}>
-                      Registration Sheet ({sheet?.rows?.length || 0})
+                      Registrations ({sheetRows.length})
                     </Text>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       <TouchableOpacity
-                        onPress={() => handleExportDownload(`/api/events/${ev.id}/sheet/export?format=csv`)}
+                        onPress={() => void handleExport('csv')}
                         style={[styles.miniBtn, { backgroundColor: theme.primary }]}
                       >
                         <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>CSV</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => handleExportDownload(`/api/events/${ev.id}/sheet/export?format=xlsx`)}
+                        onPress={() => void handleExport('xlsx')}
                         style={[styles.miniBtn, { backgroundColor: '#059669' }]}
                       >
-                        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Excel</Text>
+                        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>XLSX</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
 
-                  {sheet?.can_edit && (
-                    <>
-                      {/* Block/Unblock Seats */}
-                      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                        <Text style={{ color: theme.textMuted, fontSize: 12, fontWeight: '700' }}>Blocked Seats:</Text>
-                        <TextInput
-                          value={blockSeatsVal}
-                          onChangeText={setBlockSeatsVal}
-                          keyboardType="number-pad"
-                          style={[styles.input, { width: 70, paddingVertical: 6, color: theme.text, borderColor: theme.border }]}
-                        />
-                        <TouchableOpacity
-                          style={[styles.miniBtn, { backgroundColor: theme.accent }]}
-                          onPress={async () => {
-                            try {
-                              await apiRequest(`/api/events/${ev.id}/seats/block`, {
-                                method: 'PATCH',
-                                body: { blocked_seats: parseInt(blockSeatsVal, 10) || 0 },
-                              });
-                              loadHostTab('sheet');
-                              loadEvent();
-                            } catch (e: any) {
-                              setBanner({ kind: 'error', text: e.message });
-                            }
-                          }}
-                        >
-                          <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Update Block</Text>
-                        </TouchableOpacity>
-                      </View>
+                  <TextInput
+                    value={sheetSearch}
+                    onChangeText={setSheetSearch}
+                    placeholder="Search registrants by name or email..."
+                    placeholderTextColor={theme.textMuted}
+                    style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
+                  />
 
-                      {/* Add External Registration */}
-                      <View style={{ flexDirection: 'row', gap: 6 }}>
-                        <TextInput
-                          value={manualName}
-                          onChangeText={setManualName}
-                          placeholder="External Attendee Name"
-                          placeholderTextColor={theme.textMuted}
-                          style={[styles.input, { flex: 1, paddingVertical: 8, color: theme.text, borderColor: theme.border }]}
-                        />
-                        <TextInput
-                          value={manualRegNo}
-                          onChangeText={setManualRegNo}
-                          placeholder="Reg No"
-                          placeholderTextColor={theme.textMuted}
-                          style={[styles.input, { width: 100, paddingVertical: 8, color: theme.text, borderColor: theme.border }]}
-                        />
-                        <TouchableOpacity
-                          style={[styles.miniBtn, { backgroundColor: '#059669', justifyContent: 'center' }]}
-                          onPress={async () => {
-                            if (!manualName.trim()) return;
-                            try {
-                              await apiRequest(`/api/events/${ev.id}/sheet/manual`, {
-                                method: 'POST',
-                                body: { name: manualName, reg_number: manualRegNo || undefined },
-                              });
-                              setManualName('');
-                              setManualRegNo('');
-                              loadHostTab('sheet');
-                            } catch (e: any) {
-                              setBanner({ kind: 'error', text: e.message });
-                            }
-                          }}
-                        >
-                          <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>+ Add</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </>
+                  {canManageEvent && (
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <TextInput
+                        value={snapshotNote}
+                        onChangeText={setSnapshotNote}
+                        placeholder="Snapshot note (e.g. Before Day 1 check-in)"
+                        placeholderTextColor={theme.textMuted}
+                        style={[styles.input, { flex: 1, paddingVertical: 8, color: theme.text, borderColor: theme.border }]}
+                      />
+                      <TouchableOpacity
+                        style={[styles.miniBtn, { backgroundColor: theme.accent, justifyContent: 'center' }]}
+                        onPress={async () => {
+                          try {
+                            await eventsApi.createSheetSnapshot(ev.id, snapshotNote);
+                            setSnapshotNote('');
+                            setBanner({ kind: 'ok', text: 'Saved new sheet version snapshot.' });
+                            await loadHostTab('sheet');
+                          } catch (e: any) {
+                            setBanner({ kind: 'error', text: e.message });
+                          }
+                        }}
+                      >
+                        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11.5 }}>Snapshot</Text>
+                      </TouchableOpacity>
+                    </View>
                   )}
 
-                  {/* Rows Table */}
-                  {(sheet?.rows || []).map((row: any) => (
-                    <View key={row.registration_id} style={[styles.sheetRow, { borderColor: theme.border }]}>
+                  {sheetRows.map((row) => (
+                    <View key={row.id} style={[styles.sheetRow, { borderColor: theme.border }]}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
                         <Text style={{ fontWeight: '800', color: theme.text }}>
-                          {row.name} {row.reg_number ? `(${row.reg_number})` : ''}
+                          {row.user_name || 'Student'}
                         </Text>
                         <Text style={{ fontSize: 11, fontWeight: '800', color: theme.primary }}>
-                          {row.status} · {row.payment_status}
+                          {row.status} {row.od_marked ? '· OD ✓' : ''}
                         </Text>
                       </View>
-                      {editingRowId === row.registration_id ? (
-                        <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+                      <Text style={{ fontSize: 11.5, color: theme.textMuted }}>{row.user_email}</Text>
+
+                      {editingRowId === row.id ? (
+                        <View style={{ gap: 8, marginTop: 8 }}>
                           <TextInput
                             value={editingNote}
                             onChangeText={setEditingNote}
-                            placeholder="Host note..."
+                            placeholder="Sheet notes..."
                             placeholderTextColor={theme.textMuted}
-                            style={[styles.input, { flex: 1, paddingVertical: 6, color: theme.text, borderColor: theme.border }]}
+                            style={[styles.input, { paddingVertical: 7, color: theme.text, borderColor: theme.border }]}
                           />
-                          <TouchableOpacity
-                            style={[styles.miniBtn, { backgroundColor: theme.primary, justifyContent: 'center' }]}
-                            onPress={async () => {
-                              await apiRequest(`/api/events/${ev.id}/sheet/rows/${row.registration_id}`, {
-                                method: 'PATCH',
-                                body: { host_notes: editingNote },
-                              });
-                              setEditingRowId(null);
-                              loadHostTab('sheet');
-                            }}
-                          >
-                            <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Save</Text>
-                          </TouchableOpacity>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              <Text style={{ color: theme.text, fontSize: 12.5, fontWeight: '700' }}>OD Marked</Text>
+                              <Switch value={editingOd} onValueChange={setEditingOd} />
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                              <TouchableOpacity
+                                onPress={() => setEditingRowId(null)}
+                                style={[styles.miniBtn, { backgroundColor: theme.bgElevated }]}
+                              >
+                                <Text style={{ color: theme.textMuted, fontWeight: '700', fontSize: 12 }}>Cancel</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.miniBtn, { backgroundColor: theme.primary }]}
+                                onPress={async () => {
+                                  try {
+                                    await eventsApi.updateRegistrationRow(ev.id, row.id, {
+                                      sheet_notes: editingNote,
+                                      od_marked: editingOd,
+                                    });
+                                    setEditingRowId(null);
+                                    await loadHostTab('sheet');
+                                  } catch (e: any) {
+                                    setBanner({ kind: 'error', text: e.message });
+                                  }
+                                }}
+                              >
+                                <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Save</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
                         </View>
                       ) : (
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
-                          <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                            Notes: {row.host_notes || '—'} · OD: {row.attendance_sessions?.join(', ') || 'Pending'}
+                          <Text style={{ fontSize: 12, color: theme.textMuted, flex: 1 }}>
+                            Notes: {row.sheet_notes || '—'}
                           </Text>
-                          {sheet?.can_edit && (
+                          {canManageEvent && (
                             <TouchableOpacity
                               onPress={() => {
-                                setEditingRowId(row.registration_id);
-                                setEditingNote(row.host_notes || '');
+                                setEditingRowId(row.id);
+                                setEditingNote(row.sheet_notes || '');
+                                setEditingOd(Boolean(row.od_marked));
                               }}
                             >
                               <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Edit</Text>
@@ -709,277 +807,195 @@ export const EventDetailModal: React.FC<Props> = ({
                   ))}
                 </View>
 
-                {/* Sheet Version History & Safe Restore */}
+                {/* Sheet Versions & Safe Restore */}
                 <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
                   <Text style={{ fontWeight: '900', fontSize: 15, color: theme.text }}>
-                    Version History (Safe Restore Never Erases Payments/OD)
+                    Version History ({versions.length})
                   </Text>
-                  {versions.map((v) => (
-                    <View key={v.id} style={[styles.sheetRow, { borderColor: theme.border }]}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={{ fontWeight: '800', color: theme.text }}>
-                          v{v.version_number} · {v.edited_by}
-                        </Text>
-                        {sheet?.can_edit && (
+                  {versions.length === 0 ? (
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                      Save a snapshot above before bulk edits to create a restore point.
+                    </Text>
+                  ) : (
+                    versions.map((v) => (
+                      <View key={v.id} style={[styles.sheetRow, { borderColor: theme.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontWeight: '800', color: theme.text }}>
+                            v{v.version_number} {v.note ? `· ${v.note}` : ''}
+                          </Text>
+                          <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+                            {formatCollegeTime(v.created_at, tz)}
+                          </Text>
+                        </View>
+                        {canManageEvent && (
                           <TouchableOpacity
                             style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
                             onPress={async () => {
-                              const r = await apiRequest(`/api/events/${ev.id}/sheet/versions/${v.id}/restore`, {
-                                method: 'POST',
-                              });
-                              setBanner({
-                                kind: 'ok',
-                                text: `Restored v${v.version_number} as new v${r.new_version_number} (${r.protected_records_count} payment/OD records preserved).`,
-                              });
-                              loadHostTab('sheet');
+                              try {
+                                const restored = await eventsApi.restoreSheetVersion(ev.id, v.id);
+                                setBanner({
+                                  kind: 'ok',
+                                  text: `Restored v${v.version_number} as new snapshot v${restored.version_number}.`,
+                                });
+                                await loadHostTab('sheet');
+                              } catch (e: any) {
+                                setBanner({ kind: 'error', text: e.message });
+                              }
                             }}
                           >
-                            <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11 }}>Restore</Text>
+                            <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 11.5 }}>Restore</Text>
                           </TouchableOpacity>
                         )}
                       </View>
-                      <Text style={{ fontSize: 12, color: theme.textMuted }}>{v.diff_summary}</Text>
-                    </View>
-                  ))}
+                    ))
+                  )}
                 </View>
               </View>
             )}
 
-            {/* TAB 3: QR SCANNER, DEAD-PHONE MANUAL CHECK-IN & OD EXPORT */}
+            {/* TAB 3: LIVE QR SCANNER, SCANNER ROSTER & OD EXPORT */}
             {tab === 'scanner' && (
               <View style={{ gap: 14 }}>
                 <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
-                  <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text }}>Verify Signed Ticket QR</Text>
-                  <TextInput
-                    value={qrInput}
-                    onChangeText={setQrInput}
-                    placeholder="Paste or scan CL1... ticket QR code"
-                    placeholderTextColor={theme.textMuted}
-                    style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                  />
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, { backgroundColor: theme.primary }]}
-                    onPress={async () => {
-                      const prev = await apiRequest(`/api/events/${ev.id}/scan/preview`, {
-                        method: 'POST',
-                        body: { qr_payload: qrInput },
-                      });
-                      setScanPreview(prev);
-                    }}
-                  >
-                    <Text style={styles.primaryBtnText}>Verify Ticket & Show College ID</Text>
-                  </TouchableOpacity>
-
-                  {scanPreview && (
-                    <View style={[styles.termsBox, { borderColor: scanPreview.scan_status === 'valid_ready' ? '#059669' : '#DC2626' }]}>
-                      {scanPreview.id_card_image_url && (
-                        <AuthImage
-                          path={scanPreview.id_card_image_url}
-                          style={{ width: '100%', height: 150, borderRadius: 12, marginBottom: 8 }}
-                          resizeMode="cover"
-                        />
-                      )}
-                      <Text style={{ fontWeight: '900', color: scanPreview.scan_status === 'valid_ready' ? '#059669' : '#DC2626' }}>
-                        {scanPreview.scan_status.toUpperCase()} — {scanPreview.message}
-                      </Text>
-                      {scanPreview.participant && (
-                        <Text style={{ color: theme.text, marginTop: 6, fontWeight: '700' }}>
-                          {scanPreview.participant.name} · {scanPreview.participant.reg_number} ({scanPreview.participant.stream})
-                        </Text>
-                      )}
-                      {scanPreview.scan_status === 'valid_ready' && (
-                        <View style={{ gap: 8, marginTop: 10 }}>
-                          <TextInput
-                            value={rejectReason}
-                            onChangeText={setRejectReason}
-                            placeholder="Reason (required only if rejecting)"
-                            placeholderTextColor={theme.textMuted}
-                            style={[styles.input, { color: theme.text, borderColor: theme.border }]}
-                          />
-                          <View style={{ flexDirection: 'row', gap: 8 }}>
-                            <TouchableOpacity
-                              style={[styles.primaryBtn, { flex: 1, backgroundColor: '#059669' }]}
-                              onPress={async () => {
-                                try {
-                                  await apiRequest(`/api/events/${ev.id}/scan/decide`, {
-                                    method: 'POST',
-                                    body: { registration_id: scanPreview.registration_id, decision: 'accepted', scan_method: 'qr' },
-                                  });
-                                  setBanner({ kind: 'ok', text: 'Accepted and added to OD sheet!' });
-                                  setScanPreview(null);
-                                  loadHostTab('scanner');
-                                } catch (e: any) {
-                                  setBanner({ kind: 'error', text: e.message });
-                                }
-                              }}
-                            >
-                              <Text style={styles.primaryBtnText}>Accept & Grant OD</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={[styles.outlineBtn, { flex: 1, borderColor: theme.danger }]}
-                              onPress={async () => {
-                                try {
-                                  await apiRequest(`/api/events/${ev.id}/scan/decide`, {
-                                    method: 'POST',
-                                    body: {
-                                      registration_id: scanPreview.registration_id,
-                                      decision: 'rejected',
-                                      reject_reason: rejectReason || 'ID mismatch',
-                                      scan_method: 'qr',
-                                    },
-                                  });
-                                  setBanner({ kind: 'ok', text: 'Ticket rejected.' });
-                                  setScanPreview(null);
-                                } catch (e: any) {
-                                  setBanner({ kind: 'error', text: e.message });
-                                }
-                              }}
-                            >
-                              <Text style={{ color: theme.danger, fontWeight: '800' }}>Reject</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      )}
-                    </View>
-                  )}
-                </View>
-
-                {/* Manual Search (Dead Phone Fallback) */}
-                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
-                  <Text style={{ fontWeight: '900', color: theme.text }}>Manual Check-In (Dead Phone Fallback)</Text>
-                  <TextInput
-                    value={manualQuery}
-                    onChangeText={async (txt) => {
-                      setManualQuery(txt);
-                      const res = await apiRequest(`/api/events/${ev.id}/scan/manual-search?q=${encodeURIComponent(txt)}`);
-                      setManualResults(res);
-                    }}
-                    placeholder="Search student name or reg number..."
-                    placeholderTextColor={theme.textMuted}
-                    style={[styles.input, { color: theme.text, borderColor: theme.border }]}
-                  />
-                  {manualResults.map((r) => (
-                    <View key={r.registration_id} style={[styles.sheetRow, { borderColor: theme.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
-                      <View>
-                        <Text style={{ fontWeight: '800', color: theme.text }}>{r.name}</Text>
-                        <Text style={{ fontSize: 12, color: theme.textMuted }}>{r.reg_number} · {r.stream}</Text>
-                      </View>
-                      {r.already_checked_in ? (
-                        <Text style={{ color: '#059669', fontWeight: '800', fontSize: 12 }}>OD Granted ✓</Text>
-                      ) : (
+                  <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text }}>
+                    QR Attendance & OD Verification
+                  </Text>
+                  {user?.role === 'college_admin' ? (
+                    <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+                      College Administrators have read-only oversight here. Event managers assign Students or Faculty as Event Scanners.
+                    </Text>
+                  ) : (
+                    <>
+                      {canScanThisEvent && (
                         <TouchableOpacity
-                          style={[styles.miniBtn, { backgroundColor: '#059669' }]}
-                          onPress={async () => {
-                            await apiRequest(`/api/events/${ev.id}/scan/decide`, {
-                              method: 'POST',
-                              body: { registration_id: r.registration_id, decision: 'accepted', scan_method: 'manual' },
-                            });
-                            loadHostTab('scanner');
-                          }}
+                          style={[styles.primaryBtn, { backgroundColor: '#0284C7', flexDirection: 'row', gap: 8 }]}
+                          onPress={() => setShowQrScanner(true)}
                         >
-                          <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>Accept</Text>
+                          <Ionicons name="qr-code-outline" size={18} color="#FFF" />
+                          <Text style={styles.primaryBtnText}>Open Live Camera QR Scanner</Text>
                         </TouchableOpacity>
                       )}
-                    </View>
-                  ))}
-                </View>
-
-                {/* OD Sheet Export */}
-                <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Text style={{ fontWeight: '900', color: theme.text }}>OD Sheet ({odSheet?.rows?.length || 0})</Text>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <TouchableOpacity
-                        style={[styles.miniBtn, { backgroundColor: theme.primary }]}
-                        onPress={() => handleExportDownload(`/api/events/${ev.id}/od-sheet/export?format=csv`)}
-                      >
-                        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Export CSV</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.miniBtn, { backgroundColor: '#059669' }]}
-                        onPress={() => handleExportDownload(`/api/events/${ev.id}/od-sheet/export?format=xlsx`)}
-                      >
-                        <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 11 }}>Export Excel</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                  {(odSheet?.rows || []).map((row: any) => (
-                    <Text key={row.attendance_id} style={{ fontSize: 12.5, color: theme.textMuted }}>
-                      • {row.name} ({row.reg_number}, {row.stream} {row.class_section}) — {row.date} {row.time}
-                    </Text>
-                  ))}
+                      {canManageEvent && (
+                        <TouchableOpacity
+                          style={[styles.outlineBtn, { borderColor: theme.primary }]}
+                          onPress={() => setShowScannerRoster(true)}
+                        >
+                          <Text style={{ color: theme.primary, fontWeight: '800' }}>
+                            Manage Assigned Event Scanners
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  )}
+                  <TouchableOpacity
+                    style={[styles.outlineBtn, { borderColor: '#059669' }]}
+                    onPress={() => void handleExport('od')}
+                  >
+                    <Text style={{ color: '#059669', fontWeight: '800' }}>Export OD Attendance CSV</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
             )}
 
-            {/* TAB 4: PER-EVENT PAYMENT LEDGER */}
-            {tab === 'ledger' && ledger && (
-              <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
-                <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text }}>Per-Event Financial Ledger</Text>
-                <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
-                  Payee: {ledger.payee_name || 'Club Treasury'} ({ledger.payee_details || 'Not set'})
+            {/* TAB 4: COUNT-ONLY EVENT ANALYTICS (Backend V1 — replaces unsupported Revenue Ledger) */}
+            {tab === 'analytics' && analytics && (
+              <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border, gap: 12 }]}>
+                <Text style={{ fontWeight: '900', fontSize: 16, color: theme.text }}>
+                  Event Registration & Attendance Analytics
                 </Text>
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                  <View style={[styles.statMini, { backgroundColor: theme.primarySoft }]}>
-                    <Text style={{ fontSize: 11, color: theme.textMuted }}>Gross</Text>
-                    <Text style={{ fontSize: 16, fontWeight: '900', color: theme.text }}>{formatRupees(ledger.gross_paise)}</Text>
-                  </View>
-                  <View style={[styles.statMini, { backgroundColor: 'rgba(220,38,38,0.12)' }]}>
-                    <Text style={{ fontSize: 11, color: theme.textMuted }}>Refunded</Text>
-                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#DC2626' }}>{formatRupees(ledger.refunded_paise)}</Text>
-                  </View>
-                  <View style={[styles.statMini, { backgroundColor: 'rgba(5,150,105,0.14)' }]}>
-                    <Text style={{ fontSize: 11, color: theme.textMuted }}>Net</Text>
-                    <Text style={{ fontSize: 16, fontWeight: '900', color: '#059669' }}>{formatRupees(ledger.net_paise)}</Text>
-                  </View>
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                  Backend V1 reports aggregate seat and attendance counts (student payment ledger details remain private).
+                </Text>
+                <View style={styles.statsGrid}>
+                  {[
+                    { label: 'Confirmed', val: analytics.confirmed_registrations, color: '#10B981' },
+                    { label: 'Attended', val: analytics.attended_count, color: '#0284C7' },
+                    { label: 'Pending Pay', val: analytics.pending_payment_registrations, color: '#7C3AED' },
+                    { label: 'Waitlisted', val: analytics.waitlisted_registrations, color: '#F59E0B' },
+                    { label: 'Cancelled', val: analytics.cancelled_registrations, color: '#64748B' },
+                    { label: 'Refunded', val: analytics.refunded_registrations, color: '#EF4444' },
+                  ].map((s) => (
+                    <View key={s.label} style={[styles.statMini, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+                      <Text style={{ fontSize: 11, color: theme.textMuted, fontWeight: '700' }}>{s.label}</Text>
+                      <Text style={{ fontSize: 20, fontWeight: '900', color: s.color, marginTop: 2 }}>{s.val}</Text>
+                    </View>
+                  ))}
                 </View>
-                {(ledger.transactions || []).map((tx: any) => (
-                  <View key={tx.id} style={[styles.sheetRow, { borderColor: theme.border }]}>
-                    <Text style={{ fontWeight: '800', color: theme.text }}>
-                      {tx.user_name} · {formatRupees(tx.amount_paise)}
-                    </Text>
-                    <Text style={{ fontSize: 12, color: theme.textMuted }}>
-                      {tx.status} · Order {tx.order_id} {tx.refund_id ? `· Refund ${tx.refund_id}` : ''}
-                    </Text>
-                  </View>
-                ))}
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                  Capacity: {analytics.capacity} · Total Records: {analytics.total_registration_records}
+                </Text>
               </View>
             )}
           </ScrollView>
         )}
 
-        {/* Razorpay Test Checkout Modal */}
+        {/* Real Backend V1 Razorpay Checkout Modal */}
         <RazorpayCheckoutModal
-          visible={Boolean(checkoutOrder)}
-          payment={checkoutOrder}
-          holdExpiresAt={holdUntil}
-          onClose={() => setCheckoutOrder(null)}
-          onSuccess={async () => {
-            setCheckoutOrder(null);
-            setShowParachute(true);
-            await loadEvent();
-            onChanged();
+          visible={Boolean(checkoutPayload)}
+          payload={checkoutPayload}
+          onClose={() => setCheckoutPayload(null)}
+          onConfirmed={(res) => {
+            setCheckoutPayload(null);
+            // STRICT GATE: launch 3D Parachute ONLY after Backend V1 confirms `status === "confirmed"`!
+            if (res.status === 'confirmed') {
+              setShowParachute(true);
+            }
           }}
-          onFailure={(msg) => {
-            setCheckoutOrder(null);
-            // NO parachute jump on failed payment — show Retry!
+          onFailedOrCancelled={(msg) => {
+            setCheckoutPayload(null);
             setBanner({ kind: 'error', text: msg });
-            loadEvent();
+            void loadEvent();
             onChanged();
           }}
         />
 
-        {/* Signature 3.6s Parachute Booking Confirmation Animation */}
+        {/* Signature 3.6s 3D Parachute Booking Confirmation */}
         <ParachuteBookingOverlay
           visible={showParachute}
           isDark={theme.isDark}
           eventTitle={ev?.title || ''}
           clubName={ev?.club_name || ''}
-          qrEnabled={Boolean(ev?.qr_enabled || ev?.od_enabled)}
+          qrEnabled={Boolean(ev?.od_eligible || myReg?.qr_payload)}
           onFinish={() => {
             setShowParachute(false);
+            void loadEvent();
+            onChanged();
+            bumpDomain('events', 'wallet');
             onClose();
             onOpenWallet();
+          }}
+        />
+
+        {/* Live Camera QR Scanner Modal (I1-C1) */}
+        <QrCameraScannerModal
+          visible={showQrScanner}
+          eventId={ev?.id || null}
+          eventTitle={ev?.title}
+          onClose={() => setShowQrScanner(false)}
+          onAttendanceRecorded={() => {
+            if (tab === 'sheet') void loadHostTab('sheet');
+            if (tab === 'analytics') void loadHostTab('analytics');
+          }}
+        />
+
+        {/* Scanner Roster Modal (I1-C1) */}
+        <ScannerRosterModal
+          visible={showScannerRoster}
+          eventId={ev?.id || null}
+          eventTitle={ev?.title}
+          canManage={canManageEvent && user?.role !== 'college_admin'}
+          onClose={() => setShowScannerRoster(false)}
+        />
+
+        {/* Edit Event Modal (I1-B9) */}
+        <CreateEventModal
+          visible={showEditEvent}
+          editEvent={ev}
+          onClose={() => setShowEditEvent(false)}
+          onSaved={() => {
+            void loadEvent();
+            onChanged();
+            bumpDomain('events');
           }}
         />
       </View>
@@ -988,18 +1004,16 @@ export const EventDetailModal: React.FC<Props> = ({
 };
 
 const styles = StyleSheet.create({
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.10, shadowRadius: 10, elevation: 4 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
   backBtn: { padding: 4 },
   subTabRow: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 8 },
   subTab: { flex: 1, paddingVertical: 11, alignItems: 'center' },
   body: { padding: 16, paddingBottom: 48, maxWidth: 680, width: '100%', alignSelf: 'center' },
-  card: { borderRadius: 22, padding: 17, borderWidth: 1.2, shadowColor: '#020617', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.14, shadowRadius: 16, elevation: 6 },
+  card: { borderRadius: 22, padding: 17, borderWidth: 1.2 },
   tagChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   metaGrid: { marginTop: 12, gap: 6 },
-  keyDatesBox: { marginTop: 14, paddingTop: 12, borderTopWidth: 1 },
-  teammateBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 22, shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.16, shadowRadius: 14, elevation: 6 },
+  teammateBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 22 },
   termsBox: { borderWidth: 1.5, borderRadius: 14, padding: 12, gap: 4 },
-  nonRefundWarn: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, backgroundColor: 'rgba(220,38,38,0.1)', padding: 8, borderRadius: 10 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13.5 },
   primaryBtn: { borderRadius: 14, paddingVertical: 14, alignItems: 'center', justifyContent: 'center' },
   primaryBtnText: { color: '#FFF', fontWeight: '800', fontSize: 15 },
@@ -1007,5 +1021,6 @@ const styles = StyleSheet.create({
   banner: { padding: 12, borderRadius: 14, marginBottom: 12 },
   miniBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 10 },
   sheetRow: { borderTopWidth: 1, paddingTop: 10, marginTop: 4 },
-  statMini: { flex: 1, padding: 10, borderRadius: 12, alignItems: 'center' },
+  statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  statMini: { width: '31%', minWidth: 96, padding: 12, borderRadius: 14, borderWidth: 1, alignItems: 'center' },
 });
