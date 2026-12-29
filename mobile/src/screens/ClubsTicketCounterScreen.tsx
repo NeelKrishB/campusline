@@ -12,7 +12,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { pickLocalFile } from '../api/multipart';
-import { clubsApi } from '../api/services/clubsApi';
+import {
+  buildClubApplicationAnswersPayload,
+  clubsApi,
+  extractClubFormOptions,
+  formatClubApplicationError,
+  resolveClubFormFieldKey,
+} from '../api/services/clubsApi';
 import { eventsApi } from '../api/services/eventsApi';
 import { forumsDmApi } from '../api/services/forumsDmApi';
 import type {
@@ -119,7 +125,14 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
 
   // Handed ticket preview (Follow / Join / Apply / Enter Platform)
   const [ticketClub, setTicketClub] = useState<ClubDetailOut | null>(null);
-  const [applyAnswers, setApplyAnswers] = useState<Record<string, string>>({});
+  const [applyAnswers, setApplyAnswers] = useState<Record<string, any>>({});
+  const [ticketBanner, setTicketBanner] = useState<{
+    kind: 'ok' | 'error';
+    text: string;
+    suggestRefresh?: boolean;
+  } | null>(null);
+  const [ticketFormLoaded, setTicketFormLoaded] = useState(true);
+  const [submittingApply, setSubmittingApply] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   // Incoming invitations & My Applications
@@ -217,15 +230,61 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
       .catch(() => {});
   }, [showManage, debouncedDirSearch]);
 
+  const refreshTicketClubForm = async (clubId: string, preserveAnswers = true) => {
+    try {
+      const detail = await clubsApi.getClub(clubId);
+      setTicketClub(detail);
+      setTicketFormLoaded(true);
+      if (!preserveAnswers) {
+        setApplyAnswers({});
+      } else {
+        // Keep matching answers for fields that still exist on the refreshed form
+        const activeKeys = new Set(
+          (detail.application_form_json || [])
+            .map((q) => resolveClubFormFieldKey(q))
+            .filter((k): k is string => Boolean(k))
+        );
+        setApplyAnswers((prev) => {
+          const next: Record<string, any> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (activeKeys.has(k)) next[k] = v;
+          }
+          return next;
+        });
+      }
+      setTicketBanner(null);
+      return detail;
+    } catch (e: unknown) {
+      setTicketFormLoaded(false);
+      const formatted = formatClubApplicationError(e);
+      setTicketBanner({
+        kind: 'error',
+        text: `Could not load the latest club application form: ${formatted.message}`,
+        suggestRefresh: true,
+      });
+      return null;
+    }
+  };
+
   const finishTearAndShowTicket = async (club: ClubSummaryOut) => {
     if (tearTimer.current) clearTimeout(tearTimer.current);
     setTearingClub(null);
     setApplyAnswers({});
+    setTicketBanner(null);
     setStatusBanner(null);
+    setSubmittingApply(false);
     try {
       const detail = await clubsApi.getClub(club.id);
+      setTicketFormLoaded(true);
       setTicketClub(detail);
-    } catch {
+    } catch (e: unknown) {
+      setTicketFormLoaded(false);
+      const formatted = formatClubApplicationError(e);
+      setTicketBanner({
+        kind: 'error',
+        text: `Could not load club form details: ${formatted.message}`,
+        suggestRefresh: true,
+      });
       setTicketClub({
         ...club,
         description: club.short_tagline || '',
@@ -1343,35 +1402,206 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
               {ticketClub?.description || ticketClub?.short_tagline}
             </Text>
 
-            {statusBanner && <Text style={{ color: theme.success, fontWeight: '800', marginTop: 8 }}>{statusBanner}</Text>}
+            {ticketBanner && (
+              <View
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: ticketBanner.kind === 'error' ? theme.danger : '#059669',
+                  backgroundColor:
+                    ticketBanner.kind === 'error' ? 'rgba(220,38,38,0.12)' : 'rgba(5,150,105,0.12)',
+                  gap: 6,
+                }}
+              >
+                <Text
+                  style={{
+                    color: ticketBanner.kind === 'error' ? theme.danger : theme.success,
+                    fontWeight: '800',
+                    fontSize: 12.5,
+                  }}
+                >
+                  {ticketBanner.text}
+                </Text>
+                {ticketBanner.suggestRefresh && ticketClub && (
+                  <TouchableOpacity
+                    onPress={() => void refreshTicketClubForm(ticketClub.id, true)}
+                    style={{ alignSelf: 'flex-start' }}
+                  >
+                    <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 12 }}>
+                      Refresh Club Form
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
 
             {ticketClub &&
               ticketClub.my_roles.length === 0 &&
               ticketClub.joining_mode === 'application' &&
               !ticketClub.my_pending_application_id &&
               user?.role === 'student' && (
-                <View style={{ gap: 8, marginTop: 12 }}>
-                  {(ticketClub.application_form_json?.length > 0
-                    ? ticketClub.application_form_json
-                    : [{ key: 'motivation', label: 'Why would you like to join this club?' }]
-                  ).map((q: any, idx: number) => {
-                    const key = String(q.key || `q_${idx}`);
-                    return (
-                      <View key={key}>
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text, marginBottom: 4 }}>
-                          {q.label || key}
-                        </Text>
-                        <TextInput
-                          value={applyAnswers[key] || ''}
-                          onChangeText={(t) => setApplyAnswers((p) => ({ ...p, [key]: t }))}
-                          placeholder="Write your response..."
-                          placeholderTextColor={theme.textMuted}
-                          style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.card }]}
-                        />
-                      </View>
-                    );
-                  })}
-                </View>
+                <ScrollView
+                  style={{ maxHeight: 280, marginTop: 12 }}
+                  contentContainerStyle={{ gap: 10 }}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {!ticketFormLoaded ? (
+                    <Text style={{ fontSize: 12.5, color: theme.textMuted }}>
+                      Refresh the club form above before submitting your application.
+                    </Text>
+                  ) : !Array.isArray(ticketClub.application_form_json) ||
+                    ticketClub.application_form_json.length === 0 ? (
+                    <Text style={{ fontSize: 12.5, color: theme.textMuted, lineHeight: 18 }}>
+                      No additional application questions are configured for this club. Submit your
+                      membership request below for coordinator review.
+                    </Text>
+                  ) : (
+                    ticketClub.application_form_json.map((q, idx) => {
+                      const key = resolveClubFormFieldKey(q);
+                      if (!key) return null;
+                      const label =
+                        typeof q.label === 'string' && q.label.trim() ? q.label.trim() : key;
+                      const fieldType = String(q.type || 'text').trim().toLowerCase();
+                      const isRequired = Boolean(q.required);
+                      const options = extractClubFormOptions(q);
+
+                      return (
+                        <View key={`${key}_${idx}`}>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text, marginBottom: 4 }}>
+                            {label}
+                            {isRequired ? ' *' : ''}
+                          </Text>
+
+                          {fieldType === 'boolean' || fieldType === 'checkbox' ? (
+                            <TouchableOpacity
+                              onPress={() =>
+                                setApplyAnswers((p) => ({ ...p, [key]: !(p[key] === true) }))
+                              }
+                              style={[
+                                styles.selChip,
+                                {
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  backgroundColor: applyAnswers[key] === true ? theme.primarySoft : theme.card,
+                                  borderColor: applyAnswers[key] === true ? theme.primary : theme.border,
+                                },
+                              ]}
+                            >
+                              <Ionicons
+                                name={applyAnswers[key] === true ? 'checkbox' : 'square-outline'}
+                                size={18}
+                                color={applyAnswers[key] === true ? theme.primary : theme.textMuted}
+                              />
+                              <Text style={{ color: theme.text, fontWeight: '700', fontSize: 12.5 }}>
+                                {applyAnswers[key] === true ? 'Yes' : 'Tap to confirm'}
+                              </Text>
+                            </TouchableOpacity>
+                          ) : (fieldType === 'select' || fieldType === 'single_select' || fieldType === 'radio') &&
+                            options.length > 0 ? (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              {options.map((opt) => {
+                                const selected = applyAnswers[key] === opt.value;
+                                return (
+                                  <TouchableOpacity
+                                    key={opt.value}
+                                    onPress={() => setApplyAnswers((p) => ({ ...p, [key]: opt.value }))}
+                                    style={[
+                                      styles.selChip,
+                                      {
+                                        backgroundColor: selected ? theme.primary : theme.card,
+                                        borderColor: selected ? theme.primary : theme.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={{
+                                        color: selected ? '#FFF' : theme.text,
+                                        fontWeight: '700',
+                                        fontSize: 12,
+                                      }}
+                                    >
+                                      {opt.label}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+                          ) : fieldType === 'multi_select' && options.length > 0 ? (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                              {options.map((opt) => {
+                                const currentArr: string[] = Array.isArray(applyAnswers[key])
+                                  ? applyAnswers[key]
+                                  : [];
+                                const selected = currentArr.includes(opt.value);
+                                return (
+                                  <TouchableOpacity
+                                    key={opt.value}
+                                    onPress={() =>
+                                      setApplyAnswers((p) => {
+                                        const prevArr: string[] = Array.isArray(p[key]) ? p[key] : [];
+                                        const nextArr = prevArr.includes(opt.value)
+                                          ? prevArr.filter((v) => v !== opt.value)
+                                          : [...prevArr, opt.value];
+                                        return { ...p, [key]: nextArr };
+                                      })
+                                    }
+                                    style={[
+                                      styles.selChip,
+                                      {
+                                        backgroundColor: selected ? theme.primary : theme.card,
+                                        borderColor: selected ? theme.primary : theme.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={{
+                                        color: selected ? '#FFF' : theme.text,
+                                        fontWeight: '700',
+                                        fontSize: 12,
+                                      }}
+                                    >
+                                      {opt.label}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
+                          ) : (
+                            <TextInput
+                              value={
+                                applyAnswers[key] === undefined || applyAnswers[key] === null
+                                  ? ''
+                                  : String(applyAnswers[key])
+                              }
+                              onChangeText={(t) => setApplyAnswers((p) => ({ ...p, [key]: t }))}
+                              placeholder={
+                                q.placeholder ||
+                                (fieldType === 'number' ? 'Enter a number...' : 'Write your response...')
+                              }
+                              placeholderTextColor={theme.textMuted}
+                              keyboardType={fieldType === 'number' ? 'numeric' : 'default'}
+                              multiline={fieldType === 'textarea' || fieldType === 'long_text'}
+                              maxLength={
+                                typeof q.max_length === 'number' && q.max_length > 0 ? q.max_length : undefined
+                              }
+                              style={[
+                                styles.input,
+                                (fieldType === 'textarea' || fieldType === 'long_text') && {
+                                  minHeight: 72,
+                                  textAlignVertical: 'top',
+                                },
+                                { color: theme.text, borderColor: theme.border, backgroundColor: theme.card },
+                              ]}
+                            />
+                          )}
+                        </View>
+                      );
+                    })
+                  )}
+                </ScrollView>
               )}
 
             <View style={{ gap: 8, marginTop: 16 }}>
@@ -1382,27 +1612,66 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                   </Text>
                 ) : (
                   <TouchableOpacity
-                    style={[styles.btn, { backgroundColor: ticketClub.ticket_color || theme.primary }]}
+                    disabled={
+                      submittingApply ||
+                      (ticketClub.joining_mode === 'application' && !ticketFormLoaded)
+                    }
+                    style={[
+                      styles.btn,
+                      {
+                        backgroundColor: ticketClub.ticket_color || theme.primary,
+                        opacity:
+                          submittingApply ||
+                          (ticketClub.joining_mode === 'application' && !ticketFormLoaded)
+                            ? 0.6
+                            : 1,
+                      },
+                    ]}
                     onPress={async () => {
+                      setSubmittingApply(true);
+                      setTicketBanner(null);
                       try {
                         if (ticketClub.joining_mode === 'open') {
                           await clubsApi.joinOpenClub(ticketClub.id);
-                          setStatusBanner('Welcome! You joined this club.');
+                          setTicketBanner({ kind: 'ok', text: 'Welcome! You joined this club.' });
                           setTicketClub({ ...ticketClub, my_roles: ['member'] });
                           await Promise.all([loadClubs(), refreshResponsibilities()]);
                         } else {
-                          const app = await clubsApi.applyToClub(ticketClub.id, applyAnswers);
-                          setStatusBanner('Application submitted! Coordinators will review it soon.');
+                          const { answers_json, validationError } = buildClubApplicationAnswersPayload(
+                            ticketClub.application_form_json,
+                            applyAnswers
+                          );
+                          if (validationError) {
+                            setTicketBanner({ kind: 'error', text: validationError });
+                            return;
+                          }
+                          const app = await clubsApi.applyToClub(ticketClub.id, answers_json);
+                          setApplyAnswers({});
+                          setTicketBanner({
+                            kind: 'ok',
+                            text: 'Application submitted! Coordinators will review it soon.',
+                          });
                           setTicketClub({ ...ticketClub, my_pending_application_id: app.id });
                           void loadClubs();
                         }
-                      } catch (e: any) {
-                        setStatusBanner(e.message);
+                      } catch (e: unknown) {
+                        const formatted = formatClubApplicationError(e);
+                        setTicketBanner({
+                          kind: 'error',
+                          text: formatted.message,
+                          suggestRefresh: formatted.suggestRefresh,
+                        });
+                      } finally {
+                        setSubmittingApply(false);
                       }
                     }}
                   >
                     <Text style={{ color: '#FFF', fontWeight: '900' }}>
-                      {ticketClub.joining_mode === 'open' ? 'Join Club Instantly' : 'Submit Membership Application'}
+                      {submittingApply
+                        ? 'Submitting...'
+                        : ticketClub.joining_mode === 'open'
+                        ? 'Join Club Instantly'
+                        : 'Submit Membership Application'}
                     </Text>
                   </TouchableOpacity>
                 )

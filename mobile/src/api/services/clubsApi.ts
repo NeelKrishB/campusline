@@ -1,4 +1,4 @@
-import { apiRequest, buildQuery, resolveV1Path } from '../http';
+import { ApiError, apiRequest, buildQuery, resolveV1Path } from '../http';
 import {
   appendFileToFormData,
   IMAGE_UPLOAD_RULE,
@@ -8,6 +8,9 @@ import {
 } from '../multipart';
 import type {
   AppointableClubRole,
+  ClubApplicationAnswerValue,
+  ClubApplicationCreateRequest,
+  ClubApplicationFormField,
   ClubApplicationOut,
   ClubDetailOut,
   ClubHandoverOut,
@@ -36,10 +39,207 @@ export interface CreateClubPayload {
   category?: string;
   ticket_color?: string | null;
   joining_mode?: ClubJoiningMode;
-  application_form_json?: Array<Record<string, any>>;
+  application_form_json?: ClubApplicationFormField[];
   faculty_coordinator_ids?: string[];
   faculty_advisor_ids?: string[];
   coordinator_note?: string | null;
+}
+
+const MAX_TEXT_ANSWER_LEN = 2000;
+
+/**
+ * Matches Backend V1 `student_clubs.py:_validate_answers_against_form` exact key precedence:
+ * `entry.get("id") or entry.get("key") or entry.get("name")`.
+ */
+export function resolveClubFormFieldKey(field: ClubApplicationFormField | null | undefined): string | null {
+  if (!field || typeof field !== 'object') return null;
+  const candidate = field.id || field.key || field.name;
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Extracts normalized `{ value, label }` options matching Backend V1 `_extract_field_options`. */
+export function extractClubFormOptions(
+  field: ClubApplicationFormField | null | undefined
+): Array<{ value: string; label: string }> {
+  if (!field || !Array.isArray(field.options)) return [];
+  const out: Array<{ value: string; label: string }> = [];
+  for (const opt of field.options) {
+    if (typeof opt === 'string') {
+      out.push({ value: opt, label: opt });
+    } else if (opt && typeof opt === 'object' && typeof opt.value === 'string') {
+      out.push({
+        value: opt.value,
+        label: typeof opt.label === 'string' && opt.label.trim() ? opt.label : opt.value,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds and validates the exact Backend V1 `answers_json` dictionary strictly against the club's
+ * current `application_form_json`.
+ *
+ * - Never invents synthetic keys (such as `motivation`) when `application_form_json` is empty `[]`.
+ * - Drops any stale keys not present in the club's active `application_form_json`.
+ * - Resolves keys using Backend V1 precedence (`id || key || name`) so fields like
+ *   `{ id: "motivation", ... }` are sent as `answers_json.motivation`, never `q_0`.
+ */
+export function buildClubApplicationAnswersPayload(
+  formFields: ClubApplicationFormField[] | null | undefined,
+  rawAnswers: Record<string, any>
+): { answers_json: Record<string, ClubApplicationAnswerValue>; validationError: string | null } {
+  const fields = Array.isArray(formFields) ? formFields : [];
+  const answers_json: Record<string, ClubApplicationAnswerValue> = {};
+  const input = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
+
+  for (const field of fields) {
+    const key = resolveClubFormFieldKey(field);
+    if (!key) continue;
+
+    const label =
+      typeof field.label === 'string' && field.label.trim() ? field.label.trim() : key;
+    const required = Boolean(field.required);
+    const fieldType = String(field.type || 'text').trim().toLowerCase();
+    const rawVal = input[key];
+
+    if (fieldType === 'boolean' || fieldType === 'checkbox') {
+      const checked = rawVal === true;
+      if (required && !checked) {
+        return { answers_json, validationError: `Required field '${label}' must be checked.` };
+      }
+      if (rawVal !== undefined && rawVal !== null) {
+        answers_json[key] = checked;
+      }
+      continue;
+    }
+
+    if (fieldType === 'number') {
+      const strVal = rawVal === undefined || rawVal === null ? '' : String(rawVal).trim();
+      if (!strVal) {
+        if (required) {
+          return { answers_json, validationError: `Required field '${label}' is missing.` };
+        }
+        continue;
+      }
+      const num = Number(strVal);
+      if (!Number.isFinite(num)) {
+        return { answers_json, validationError: `Field '${label}' must be a valid number.` };
+      }
+      answers_json[key] = num;
+      continue;
+    }
+
+    if (fieldType === 'select' || fieldType === 'single_select' || fieldType === 'radio') {
+      const cleaned = typeof rawVal === 'string' ? rawVal.trim() : '';
+      if (!cleaned) {
+        if (required) {
+          return { answers_json, validationError: `Field '${label}' must be a selected option.` };
+        }
+        continue;
+      }
+      const allowed = extractClubFormOptions(field);
+      if (allowed.length > 0 && !allowed.some((o) => o.value === cleaned)) {
+        return {
+          answers_json,
+          validationError: `Field '${label}' has an invalid selection. Refresh the form and try again.`,
+        };
+      }
+      answers_json[key] = cleaned;
+      continue;
+    }
+
+    if (fieldType === 'multi_select') {
+      const arr = Array.isArray(rawVal)
+        ? Array.from(new Set(rawVal.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)))
+        : [];
+      if (arr.length === 0) {
+        if (required) {
+          return { answers_json, validationError: `Select at least one option for '${label}'.` };
+        }
+        continue;
+      }
+      const allowed = extractClubFormOptions(field);
+      if (allowed.length > 0) {
+        const invalid = arr.filter((item) => !allowed.some((o) => o.value === item));
+        if (invalid.length > 0) {
+          return {
+            answers_json,
+            validationError: `Field '${label}' contains invalid option(s): ${invalid.join(', ')}.`,
+          };
+        }
+      }
+      answers_json[key] = arr;
+      continue;
+    }
+
+    // text / textarea / short_text / long_text (default)
+    const cleaned = rawVal === undefined || rawVal === null ? '' : String(rawVal).trim();
+    if (!cleaned) {
+      if (required) {
+        return { answers_json, validationError: `Required field '${label}' cannot be empty.` };
+      }
+      continue;
+    }
+    const maxLen =
+      typeof field.max_length === 'number' && field.max_length > 0 && field.max_length <= MAX_TEXT_ANSWER_LEN
+        ? Math.floor(field.max_length)
+        : MAX_TEXT_ANSWER_LEN;
+    if (cleaned.length > maxLen) {
+      return {
+        answers_json,
+        validationError: `Field '${label}' must be at most ${maxLen} characters.`,
+      };
+    }
+    answers_json[key] = cleaned;
+  }
+
+  return { answers_json, validationError: null };
+}
+
+export function formatClubApplicationError(e: unknown): {
+  message: string;
+  suggestRefresh: boolean;
+} {
+  if (e instanceof ApiError) {
+    if (e.isNetworkError || e.status === 0) {
+      return {
+        message: 'You appear to be offline. Reconnect and try submitting again.',
+        suggestRefresh: false,
+      };
+    }
+    if (e.status === 401) {
+      return {
+        message: 'Your session has expired. Please sign in again before submitting your application.',
+        suggestRefresh: false,
+      };
+    }
+    if (e.status === 403) {
+      return {
+        message: e.message || 'Only verified student accounts can submit club membership applications.',
+        suggestRefresh: false,
+      };
+    }
+    if (e.status === 400 || e.status === 422) {
+      const msg = e.message || 'Please check your application answers and try again.';
+      const suggestRefresh = /unknown or outdated form field|refresh the (club )?form/i.test(msg);
+      return { message: msg, suggestRefresh };
+    }
+    if (e.status >= 500) {
+      return {
+        message: `Server error (HTTP ${e.status}) while submitting your application. Your answers were preserved — please try again.`,
+        suggestRefresh: false,
+      };
+    }
+    return {
+      message: e.message || 'Could not submit application.',
+      suggestRefresh: /refresh/i.test(e.message || ''),
+    };
+  }
+  const msg = e instanceof Error && e.message ? e.message : 'Could not submit application.';
+  return { message: msg, suggestRefresh: false };
 }
 
 export const clubsApi = {
@@ -80,11 +280,18 @@ export const clubsApi = {
   joinOpenClub: (clubId: string) =>
     apiRequest<ClubRoleOut>(`/clubs/${encodeURIComponent(clubId)}/join`, { method: 'POST' }),
 
-  applyToClub: (clubId: string, answersJson: Record<string, any>) =>
-    apiRequest<ClubApplicationOut>(`/clubs/${encodeURIComponent(clubId)}/applications`, {
+  applyToClub: (clubId: string, answersJson: Record<string, ClubApplicationAnswerValue>) => {
+    const payload: ClubApplicationCreateRequest = {
+      answers_json:
+        answersJson && typeof answersJson === 'object' && !Array.isArray(answersJson)
+          ? answersJson
+          : {},
+    };
+    return apiRequest<ClubApplicationOut>(`/clubs/${encodeURIComponent(clubId)}/applications`, {
       method: 'POST',
-      body: { answers_json: answersJson },
-    }),
+      body: payload,
+    });
+  },
 
   listMyApplications: (limit = 50, offset = 0) =>
     apiRequest<PageOut<ClubApplicationOut>>(`/clubs/my/applications${buildQuery({ limit, offset })}`),

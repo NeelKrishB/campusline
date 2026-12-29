@@ -258,9 +258,43 @@ export interface ClubSummaryOut {
   last_visited_at: string | null;
 }
 
+export type ClubApplicationFormFieldType =
+  | 'text'
+  | 'textarea'
+  | 'short_text'
+  | 'long_text'
+  | 'number'
+  | 'boolean'
+  | 'checkbox'
+  | 'select'
+  | 'single_select'
+  | 'radio'
+  | 'multi_select'
+  | string;
+
+export type ClubApplicationFormOption = string | { value: string; label?: string };
+
+export interface ClubApplicationFormField {
+  id?: string;
+  key?: string;
+  name?: string;
+  label?: string;
+  type?: ClubApplicationFormFieldType;
+  required?: boolean;
+  max_length?: number;
+  options?: ClubApplicationFormOption[];
+  placeholder?: string;
+}
+
+export type ClubApplicationAnswerValue = string | number | boolean | string[];
+
+export interface ClubApplicationCreateRequest {
+  answers_json: Record<string, ClubApplicationAnswerValue>;
+}
+
 export interface ClubDetailOut extends ClubSummaryOut {
   description: string;
-  application_form_json: Array<Record<string, any>>;
+  application_form_json: ClubApplicationFormField[];
   my_pending_application_id: string | null;
   created_by_user_id: string;
   created_at: string;
