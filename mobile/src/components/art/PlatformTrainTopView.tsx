@@ -16,6 +16,7 @@ interface Props {
   forumCount: number;
   eventCount: number;
   clubMetaSummary?: string;
+  paused?: boolean;
   onOpenForums: () => void;
   onOpenEvents: () => void;
 }
@@ -34,6 +35,7 @@ export const PlatformTrainTopView: React.FC<Props> = ({
   forumCount,
   eventCount,
   clubMetaSummary,
+  paused = false,
   onOpenForums,
   onOpenEvents,
 }) => {
@@ -81,6 +83,7 @@ export const PlatformTrainTopView: React.FC<Props> = ({
         <Scene3DViewport
           sceneId="club_platform_train_3d"
           isDark={isDark}
+          paused={paused}
           controllerFactory={controllerFactory}
           fallback={<View style={{ flex: 1, backgroundColor: isDark ? '#070E1F' : '#D2CABD' }} />}
         />

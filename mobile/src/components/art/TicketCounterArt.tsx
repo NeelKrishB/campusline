@@ -13,6 +13,7 @@ interface HeaderProps {
   tearingClubName: string | null;
   tearingColor: string;
   onSkipTear: () => void;
+  paused?: boolean;
 }
 
 /**
@@ -24,6 +25,7 @@ export const TicketCounterHeader: React.FC<HeaderProps> = ({
   tearingClubName,
   tearingColor,
   onSkipTear,
+  paused = false,
 }) => {
   const handProgress = useRef(new Animated.Value(0)).current;
   const sceneStateRef = useRef<TicketCounterSharedState>({
@@ -85,6 +87,7 @@ export const TicketCounterHeader: React.FC<HeaderProps> = ({
         <Scene3DViewport
           sceneId="grand_station_ticket_counter"
           isDark={isDark}
+          paused={paused}
           controllerFactory={controllerFactory}
           fallback={
             <View style={[styles.fallbackBox, { backgroundColor: isDark ? '#101A36' : '#6B4C35' }]}>
