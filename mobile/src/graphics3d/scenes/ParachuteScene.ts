@@ -30,14 +30,15 @@ export interface ParachuteSeqCallbacks {
   onSequenceComplete?: () => void;
 }
 
-const SEQ_DURATION = 3.65; // ~3.5s skippable post-server-confirmation sequence (Part 13.9)
+const SEQ_DURATION = 5.45; // Skippable post-server-confirmation sequence with ~2.0s grounded landing hold + smooth fade-out
 
 /**
- * Upgraded 3D Parachutist Booking Confirmation Sequence (Part 13.9):
+ * Upgraded 3D Parachutist Booking Confirmation Sequence:
  * 0.0-0.6s: Capsule glass door slides open + shimmering wind streak particles.
  * 0.6-1.4s: Rigged `parachutist.glb` jumps + canopy unfurls with aerodynamic lift.
  * 1.4-2.8s: Follow camera descends smoothly past clouds & skyline with selective cinematic DoF.
- * 2.8-3.65s: Natural touchdown + expanding dust puff ring + canopy settle + folding ticket glides to Wallet!
+ * 2.8-4.8s: Natural touchdown + expanding dust puff ring + ~2.0s grounded pose hold so the landing reads clearly!
+ * 4.8-5.45s: Smooth non-abrupt opacity fade-out while confirmation ticket folds & glides to Wallet.
  * CRITICAL: Only triggered after real backend booking/payment confirmation.
  */
 export function createParachuteSequenceController(
@@ -57,6 +58,7 @@ export function createParachuteSequenceController(
   const dustPuffs: { sprite: THREE.Sprite; dirX: number; dirZ: number }[] = [];
   const capsuleFresnelHandles: FresnelUniformHandle[] = [];
   const capsuleInteriorMats: THREE.MeshStandardMaterial[] = [];
+  const jumperMaterials: { mat: THREE.MeshStandardMaterial; baseOpacity: number; baseTransparent: boolean }[] = [];
 
   let seqTime = 0;
   let currentStage: 'none' | 'jump' | 'deploy' | 'descend' | 'land' = 'none';
@@ -249,11 +251,19 @@ export function createParachuteSequenceController(
       rootGroup.add(podDoorMesh);
 
       // 3. Blender-authored Rigged Parachutist with Canopy, Suspension Lines & Skin SSS
+      jumperMaterials.length = 0;
       const inst = cloneGlbInstance(paraAsset, {
         castShadow: profileConfig.enableRealtimeShadows && renderer.shadowMap.enabled,
         receiveShadow: false,
         cloneMaterials: true,
-        onMaterial: (mat, meshName) => enhanceGlbCharacterMaterial(mat, meshName, { isDark }),
+        onMaterial: (mat, meshName) => {
+          enhanceGlbCharacterMaterial(mat, meshName, { isDark });
+          jumperMaterials.push({
+            mat,
+            baseOpacity: mat.opacity,
+            baseTransparent: mat.transparent,
+          });
+        },
       });
       jumperRoot = inst.root;
       mixer = inst.mixer;
@@ -303,7 +313,7 @@ export function createParachuteSequenceController(
         const pAttr = windPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = pAttr.array as Float32Array;
         for (let i = 1; i < arr.length; i += 3) {
-          arr[i] += dt * (seqTime < 2.8 ? 9.5 : 1.5);
+          arr[i] += dt * (seqTime < 2.8 ? 9.5 : 1.1);
           if (arr[i] > 24) arr[i] = 0.2;
         }
         pAttr.needsUpdate = true;
@@ -343,16 +353,17 @@ export function createParachuteSequenceController(
           currentStage = 'land';
           playClip('Land', 0.12, false);
         }
-        if (seqTime < 3.25 && emittedUiPhase !== 'landed') {
+        // Hold grounded landing celebration for ~2.0s (2.8s -> 4.8s) before transitioning to wallet!
+        if (seqTime < 4.55 && emittedUiPhase !== 'landed') {
           emittedUiPhase = 'landed';
           callbacks.onPhaseChange?.('landed');
-        } else if (seqTime >= 3.25 && emittedUiPhase !== 'wallet') {
+        } else if (seqTime >= 4.55 && emittedUiPhase !== 'wallet') {
           emittedUiPhase = 'wallet';
           callbacks.onPhaseChange?.('wallet');
         }
       }
 
-      // Parachutist descent trajectory & aerodynamic sway
+      // Parachutist descent trajectory, grounded hold (2.8s..4.8s), & smooth opacity fade-out (4.8s..5.42s)
       if (jumperRoot) {
         const dropT = THREE.MathUtils.clamp((seqTime - 0.35) / 2.45, 0, 1);
         const easedDrop = 1 - Math.pow(1 - dropT, 2.25);
@@ -363,17 +374,36 @@ export function createParachuteSequenceController(
 
         jumperRoot.position.set(x, y, z);
         jumperRoot.rotation.z = dropT < 0.96 ? Math.cos(elapsed * 2.9) * 0.13 : 0;
-        jumperRoot.rotation.y = Math.sin(elapsed * 1.4) * 0.14 * (1 - dropT);
+        // Subtle settled idle breath & triumphant slight turn during the 2s grounded hold
+        const landedSettledTurn = seqTime > 2.8 ? Math.sin((seqTime - 2.8) * 1.1) * 0.08 : 0;
+        jumperRoot.rotation.y = Math.sin(elapsed * 1.4) * 0.14 * (1 - dropT) + landedSettledTurn;
 
-        // Landing dust puff burst at t = 2.8s!
+        // Smooth fade-out only after the full ~2.0s grounded hold (4.80s -> 5.42s), zero abrupt pop-out!
+        const fadeOut = seqTime > 4.80 ? THREE.MathUtils.smoothstep(seqTime, 4.80, 5.42) : 0;
+        const visibilityFactor = 1 - fadeOut;
+        if (fadeOut > 0) {
+          for (let i = 0; i < jumperMaterials.length; i++) {
+            const entry = jumperMaterials[i];
+            if (!entry.mat.transparent) {
+              entry.mat.transparent = true;
+              entry.mat.needsUpdate = true;
+            }
+            entry.mat.opacity = entry.baseOpacity * visibilityFactor;
+          }
+          jumperRoot.visible = visibilityFactor > 0.015;
+        } else {
+          jumperRoot.visible = true;
+        }
+
+        // Landing dust puff burst at t = 2.75s (lingers softly as jumper settles)
         if (seqTime >= 2.75) {
-          const dustT = THREE.MathUtils.clamp((seqTime - 2.75) / 0.72, 0, 1);
+          const dustT = THREE.MathUtils.clamp((seqTime - 2.75) / 1.15, 0, 1);
           for (const dp of dustPuffs) {
             dp.sprite.visible = dustT < 0.98;
             dp.sprite.position.set(dp.dirX * (0.4 + dustT * 2.4), 0.25 + dustT * 0.65, dp.dirZ * (0.4 + dustT * 2.4));
             const sc = 0.7 + dustT * 1.4;
             dp.sprite.scale.set(sc, sc, 1);
-            (dp.sprite.material as THREE.SpriteMaterial).opacity = Math.sin(dustT * Math.PI) * 0.65;
+            (dp.sprite.material as THREE.SpriteMaterial).opacity = Math.sin(dustT * Math.PI) * 0.62;
           }
         }
 
@@ -381,12 +411,14 @@ export function createParachuteSequenceController(
           landingShadow.position.x = x;
           landingShadow.position.z = z;
           const proximity = THREE.MathUtils.clamp(1 - y / 12, 0, 1);
-          (landingShadow.material as THREE.MeshBasicMaterial).opacity = proximity * 0.62;
+          (landingShadow.material as THREE.MeshBasicMaterial).opacity = proximity * 0.62 * visibilityFactor;
           const sScale = THREE.MathUtils.lerp(2.2, 0.92, proximity);
           landingShadow.scale.set(sScale, sScale, 1);
         }
 
-        const targetX = x + THREE.MathUtils.lerp(3.2, 0.25, easedDrop);
+        // Subtle celebratory orbit around the grounded parachutist during the ~2s hold!
+        const holdOrbit = seqTime > 2.8 ? Math.sin((seqTime - 2.8) * 0.55) * 0.55 : 0;
+        const targetX = x + THREE.MathUtils.lerp(3.2, 0.25, easedDrop) + holdOrbit;
         const targetY = y + THREE.MathUtils.lerp(1.4, 2.0, easedDrop);
         const targetZ = z + THREE.MathUtils.lerp(6.4, 5.2, easedDrop);
         camTargetPos.set(targetX, targetY, targetZ);
@@ -397,13 +429,13 @@ export function createParachuteSequenceController(
         ctx.camera.lookAt(camLook);
       }
 
-      // Confirmation Ticket folds & glides cleanly into Wallet!
-      if (ticketGroup && ticketUpperHalf && seqTime >= 2.85) {
+      // Confirmation Ticket appears near the end of the grounded hold, folds & glides cleanly into Wallet!
+      if (ticketGroup && ticketUpperHalf && seqTime >= 4.45) {
         ticketGroup.visible = true;
-        const foldT = THREE.MathUtils.clamp((seqTime - 2.85) / 0.45, 0, 1);
+        const foldT = THREE.MathUtils.clamp((seqTime - 4.45) / 0.45, 0, 1);
         ticketUpperHalf.rotation.x = THREE.MathUtils.smoothstep(foldT, 0, 1) * (Math.PI * 0.92);
-        if (seqTime >= 3.25) {
-          const slideT = THREE.MathUtils.clamp((seqTime - 3.25) / 0.40, 0, 1);
+        if (seqTime >= 4.85) {
+          const slideT = THREE.MathUtils.clamp((seqTime - 4.85) / 0.55, 0, 1);
           ticketGroup.position.set(
             THREE.MathUtils.lerp(0, 1.4, slideT),
             THREE.MathUtils.lerp(1.35, -1.8, slideT),
@@ -428,6 +460,7 @@ export function createParachuteSequenceController(
       if (rootGroup) disposeObject3D(rootGroup);
       capsuleFresnelHandles.length = 0;
       capsuleInteriorMats.length = 0;
+      jumperMaterials.length = 0;
       dustPuffs.length = 0;
     },
   };

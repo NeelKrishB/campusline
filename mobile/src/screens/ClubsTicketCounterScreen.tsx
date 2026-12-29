@@ -387,15 +387,15 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
                   accentBorder="rgba(245, 158, 11, 0.55)"
                   contentStyle={{ padding: 16 }}
                 >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 8 }}>
-                    <View style={{ flex: 1, gap: 4 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14, gap: 8 }}>
+                    <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="train" size={16} color="#FBBF24" />
                         <Text style={{ color: '#FDE68A', fontWeight: '900', letterSpacing: 1.2, fontSize: 10 }}>
                           EXPRESS DEPARTURE BOARD
                         </Text>
                       </View>
-                      <SplitFlapText text={`${activeClub.name} FORUMS`} maxChars={18} size={11} />
+                      <SplitFlapText text={`${activeClub.name} FORUMS`} maxChars={48} size={11} />
                     </View>
                     {isCoord && (
                       <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -1107,15 +1107,21 @@ export const ClubsTicketCounterScreen: React.FC<Props> = ({
   // ---------------- VIEW A: GRAND STATION 3D TICKET COUNTER ----------------
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <TicketCounterHeader
-        isDark={theme.isDark}
-        paused={paused || Boolean(ticketClub) || showCreateClub || showMyApps}
-        tearingClubName={tearingClub?.name || null}
-        tearingColor={tearingClub?.ticket_color || '#0EA5E9'}
-        onSkipTear={() => tearingClub && void finishTearAndShowTicket(tearingClub)}
-      />
+      <View style={{ zIndex: 60, elevation: 16, overflow: 'visible' }}>
+        <TicketCounterHeader
+          isDark={theme.isDark}
+          paused={paused || Boolean(ticketClub) || showCreateClub || showMyApps}
+          tearingClubName={tearingClub?.name || null}
+          tearingColor={tearingClub?.ticket_color || '#0EA5E9'}
+          onSkipTear={() => tearingClub && void finishTearAndShowTicket(tearingClub)}
+        />
+      </View>
 
-      <ScrollView contentContainerStyle={styles.counterBody} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        style={{ flex: 1, zIndex: 1 }}
+        contentContainerStyle={styles.counterBody}
+        keyboardShouldPersistTaps="handled"
+      >
         {/* Incoming Vertical / Team Invitations Banner */}
         {myTeamInvites
           .filter((i) => !i.status || i.status === 'pending')

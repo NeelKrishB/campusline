@@ -541,19 +541,10 @@ def build_london_eye_capsule():
     create_cylinder("SpindleRight", Vector((0.84, 0, -0.66)), Vector((0.84, 0, -0.84)), 0.06, 0.05, segs=12, mat=dark_steel)
 
     # Interior floor deck, curved central leather bench, warm overhead LED light bar
+    # (Primitive grey silhouettes removed — replaced at runtime by 5 distinct rigged campus student GLB characters!)
     create_box("InteriorFloor", Vector((0, 0, -0.44)), (1.68, 0.92, 0.06), bevel=0.015, mat=deck_mat)
     create_box("CenterBench", Vector((0, 0, -0.26)), (0.98, 0.30, 0.18), bevel=0.04, mat=bench_mat)
     create_box("CeilingStrip", Vector((0, 0, 0.56)), (1.10, 0.14, 0.03), bevel=0.01, mat=glow_mat)
-
-    # 3 subtle passenger silhouettes standing/seated inside the glass capsule for lived-in realism
-    for idx, (px, py, pz, standing) in enumerate([
-        (-0.36, 0.22, -0.14, True),
-        (0.08, -0.02, -0.14, False),
-        (0.42, -0.20, -0.14, True),
-    ]):
-        h_body = 0.42 if standing else 0.30
-        create_cylinder(f"SilTorso_{idx}", Vector((px, py, pz - 0.18)), Vector((px, py, pz - 0.18 + h_body)), 0.085, 0.075, segs=10, mat=sil_mat)
-        create_uv_sphere(f"SilHead_{idx}", Vector((px, py, pz - 0.12 + h_body)), (0.068, 0.068, 0.078), mat=sil_mat, segs=10, rings=8)
 
     # Merge static multi-material sub-meshes into 1 optimized mesh to slash GPU draw calls!
     bpy.ops.object.select_all(action="DESELECT")

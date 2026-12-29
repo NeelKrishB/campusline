@@ -156,11 +156,12 @@ const FLAP_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ·-/:';
  */
 export const SplitFlapText: React.FC<SplitFlapTextProps> = ({
   text,
-  maxChars = 24,
+  maxChars = 48,
   accent = '#FDE68A',
   size = 12,
 }) => {
-  const target = (text || '').toUpperCase().slice(0, maxChars).padEnd(Math.min(maxChars, Math.max(text.length, 6)), ' ');
+  const cleanText = (text || '').trim().toUpperCase().slice(0, maxChars);
+  const target = cleanText.length >= 6 ? cleanText : cleanText.padEnd(6, ' ');
   const [displayed, setDisplayed] = useState(target);
 
   useEffect(() => {
@@ -185,12 +186,21 @@ export const SplitFlapText: React.FC<SplitFlapTextProps> = ({
     return () => clearInterval(timer);
   }, [target]);
 
+  const words = displayed.split(' ').filter((w) => w.length > 0);
+
   return (
     <View style={styles.flapRow}>
-      {displayed.split('').map((ch, i) => (
-        <View key={i} style={[styles.flapCell, { minWidth: size * 0.92, height: size * 1.55 }]}>
-          <Text style={[styles.flapChar, { fontSize: size, color: accent }]}>{ch}</Text>
-          <View style={styles.flapSplitLine} pointerEvents="none" />
+      {words.map((word, wIdx) => (
+        <View key={`w-${wIdx}`} style={styles.flapWord}>
+          {word.split('').map((ch, cIdx) => (
+            <View
+              key={`${wIdx}-${cIdx}`}
+              style={[styles.flapCell, { minWidth: Math.ceil(size * 0.96), height: Math.ceil(size * 1.55) }]}
+            >
+              <Text style={[styles.flapChar, { fontSize: size, color: accent }]}>{ch}</Text>
+              <View style={styles.flapSplitLine} pointerEvents="none" />
+            </View>
+          ))}
         </View>
       ))}
     </View>
@@ -236,6 +246,14 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   flapRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 7,
+    rowGap: 4,
+    alignItems: 'center',
+    maxWidth: '100%',
+  },
+  flapWord: {
     flexDirection: 'row',
     flexWrap: 'nowrap',
     gap: 2,

@@ -140,11 +140,14 @@ const styles = StyleSheet.create({
     overflow: 'visible',
     borderBottomWidth: 2,
     borderBottomColor: 'rgba(217, 160, 52, 0.55)',
+    zIndex: 60,
+    elevation: 16,
   },
   viewportBox: {
     width: '100%',
     height: Platform.OS === 'ios' ? 268 : 230,
     overflow: 'hidden',
+    zIndex: 1,
   },
   fallbackBox: {
     flex: 1,
@@ -157,6 +160,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     alignItems: 'center',
+    zIndex: 5,
   },
   plaque: {
     backgroundColor: 'rgba(11, 19, 43, 0.84)',
@@ -174,7 +178,7 @@ const styles = StyleSheet.create({
   },
   tornTicket: {
     position: 'absolute',
-    bottom: -14,
+    bottom: -10,
     width: '86%',
     maxWidth: 340,
     borderRadius: 14,
@@ -188,8 +192,8 @@ const styles = StyleSheet.create({
     shadowColor: '#000',
     shadowOpacity: 0.35,
     shadowRadius: 16,
-    elevation: 14,
-    zIndex: 50,
+    elevation: 24,
+    zIndex: 120,
   },
   perfEdge: {
     width: 6,
@@ -201,9 +205,10 @@ const styles = StyleSheet.create({
   tornLabel: { color: '#FEF3C7', fontSize: 9.5, fontWeight: '900', letterSpacing: 1 },
   tornName: { color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
   skipMini: {
-    backgroundColor: 'rgba(15,23,42,0.45)',
+    backgroundColor: 'rgba(15,23,42,0.58)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
+    zIndex: 130,
   },
 });

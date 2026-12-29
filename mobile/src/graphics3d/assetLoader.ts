@@ -12,7 +12,12 @@ export type ModelAssetKey =
   | 'parachutist'
   | 'passenger'
   | 'london_eye_capsule'
-  | 'train_locomotive';
+  | 'train_locomotive'
+  | 'pod_student_hoodie'
+  | 'pod_student_kurta'
+  | 'pod_student_jacket'
+  | 'pod_student_cardigan'
+  | 'pod_student_tee';
 
 // Static require registry so Metro bundles every Blender-authored .glb on iOS, Android, and Web
 const MODEL_MODULES: Record<ModelAssetKey, number> = {
@@ -21,6 +26,11 @@ const MODEL_MODULES: Record<ModelAssetKey, number> = {
   passenger: require('../../assets/3d/models/passenger.glb'),
   london_eye_capsule: require('../../assets/3d/models/london_eye_capsule.glb'),
   train_locomotive: require('../../assets/3d/models/train_locomotive.glb'),
+  pod_student_hoodie: require('../../assets/3d/models/pod_student_hoodie.glb'),
+  pod_student_kurta: require('../../assets/3d/models/pod_student_kurta.glb'),
+  pod_student_jacket: require('../../assets/3d/models/pod_student_jacket.glb'),
+  pod_student_cardigan: require('../../assets/3d/models/pod_student_cardigan.glb'),
+  pod_student_tee: require('../../assets/3d/models/pod_student_tee.glb'),
 };
 
 // Static require registry for offline GGX-prefiltered CubeUV PMREM RGBA8 atlases (336x256, maxMip=6)

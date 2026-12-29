@@ -63,10 +63,22 @@ const MainShell: React.FC = () => {
   const [notifs, setNotifs] = useState<NotificationOut[]>([]);
   const [scanEvent, setScanEvent] = useState<{ id: string; title: string } | null>(null);
   const [showScanPicker, setShowScanPicker] = useState(false);
+  const [eventModalOccluded, setEventModalOccluded] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    preloadCoreModels(['london_eye_capsule', 'attendant', 'train_locomotive', 'passenger', 'parachutist']);
+    preloadCoreModels([
+      'london_eye_capsule',
+      'pod_student_hoodie',
+      'pod_student_kurta',
+      'pod_student_jacket',
+      'pod_student_cardigan',
+      'pod_student_tee',
+      'attendant',
+      'train_locomotive',
+      'passenger',
+      'parachutist',
+    ]);
     preloadCorePmrems();
   }, []);
 
@@ -151,16 +163,19 @@ const MainShell: React.FC = () => {
   }
 
   const tz = getUserTimezone(user);
-  // I1-D2: Pause background 3D scenes whenever any modal sheet covers the viewport
-  const anyModalOpen = Boolean(
-    openEventId ||
-      teammatesEventId ||
+  // I1-D2 + §11: Keep LondonEye3DView live behind translucent Open Pod EventDetailModal,
+  // pausing only when heavy child overlays (Parachute 3D, Camera QR, Edit Event, Checkout)
+  // or other full-screen modals cover the viewport!
+  const otherModalOpen = Boolean(
+    teammatesEventId ||
       showFests ||
       showCreateEvent ||
       showNotifs ||
       scanEvent ||
       showScanPicker
   );
+  const eventsScenePaused = Boolean(otherModalOpen || eventModalOccluded);
+  const anyModalOpen = Boolean(openEventId || otherModalOpen);
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
@@ -192,7 +207,8 @@ const MainShell: React.FC = () => {
             }}
             onOpenScannerDuty={handleOpenScannerDuty}
             unreadCount={unreadNotifications}
-            paused={anyModalOpen}
+            paused={eventsScenePaused}
+            podOpen={Boolean(openEventId)}
             refreshTick={refreshTick}
           />
         )}
@@ -298,6 +314,8 @@ const MainShell: React.FC = () => {
       {/* Shared Modals */}
       <EventDetailModal
         eventId={openEventId}
+        podGlassMode={activeTab === 'events'}
+        onHeavyOverlayChange={setEventModalOccluded}
         onClose={() => setOpenEventId(null)}
         onOpenTeammates={(eid) => {
           setOpenEventId(null);

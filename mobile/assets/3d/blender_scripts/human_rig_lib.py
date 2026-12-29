@@ -354,6 +354,42 @@ def build_sculpted_head(
         parts.append(create_uv_sphere("HairBun", head_base + Vector((0, 0.108, 0.136)), (0.046, 0.042, 0.044), mat=hair_mat, segs=14, rings=10))
         parts.append(create_uv_sphere("HairSweepL", head_base + Vector((0.052, -0.046, 0.168)), (0.042, 0.046, 0.026), mat=hair_mat, segs=12, rings=8))
         parts.append(create_uv_sphere("HairSweepR", head_base + Vector((-0.052, -0.046, 0.168)), (0.042, 0.046, 0.026), mat=hair_mat, segs=12, rings=8))
+    elif hair_style == "high_bun":
+        # High top-knot bun + soft face-framing bangs
+        parts.append(create_uv_sphere("HairHighBun", head_base + Vector((0, 0.032, 0.246)), (0.052, 0.052, 0.048), mat=hair_mat, segs=14, rings=10))
+        parts.append(create_uv_sphere("HairBangsL", head_base + Vector((0.046, -0.068, 0.172)), (0.034, 0.030, 0.024), mat=hair_mat, segs=10, rings=8))
+        parts.append(create_uv_sphere("HairBangsR", head_base + Vector((-0.046, -0.068, 0.172)), (0.034, 0.030, 0.024), mat=hair_mat, segs=10, rings=8))
+    elif hair_style == "long_wavy":
+        # Flowing shoulder-length wavy hair cascading behind neck and over shoulders
+        parts.append(create_uv_sphere("HairBackWave", head_base + Vector((0, 0.088, 0.070)), (0.092, 0.052, 0.125), mat=hair_mat, segs=14, rings=10))
+        parts.append(create_uv_sphere("HairSideL", head_base + Vector((0.082, 0.012, 0.055)), (0.036, 0.048, 0.115), mat=hair_mat, segs=12, rings=8))
+        parts.append(create_uv_sphere("HairSideR", head_base + Vector((-0.082, 0.012, 0.055)), (0.036, 0.048, 0.115), mat=hair_mat, segs=12, rings=8))
+        parts.append(create_uv_sphere("HairSweepFront", head_base + Vector((0.026, -0.056, 0.184)), (0.064, 0.042, 0.028), mat=hair_mat, segs=12, rings=8))
+    elif hair_style == "spiky_fade":
+        # Modern campus textured spiky top with clean faded sides
+        for sx, sy, sz, rx, rz in [
+            (0.0, -0.042, 0.218, 0.042, 0.036),
+            (-0.034, -0.026, 0.214, 0.034, 0.032),
+            (0.034, -0.026, 0.214, 0.034, 0.032),
+            (0.0, 0.012, 0.228, 0.046, 0.034),
+        ]:
+            parts.append(create_uv_sphere(f"HairSpike_{sx:.2f}_{sy:.2f}", head_base + Vector((sx, sy, sz)), (rx, 0.040, rz), mat=hair_mat, segs=10, rings=8))
+    elif hair_style == "curly_afro":
+        # Full sculpted curly afro silhouette
+        for cx, cy, cz, r in [
+            (0.0, 0.012, 0.215, 0.082),
+            (-0.066, 0.008, 0.182, 0.064),
+            (0.066, 0.008, 0.182, 0.064),
+            (0.0, 0.072, 0.175, 0.070),
+            (-0.042, -0.044, 0.194, 0.054),
+            (0.042, -0.044, 0.194, 0.054),
+        ]:
+            parts.append(create_uv_sphere(f"HairCurl_{cx:.2f}_{cy:.2f}", head_base + Vector((cx, cy, cz)), (r, r * 0.94, r * 0.90), mat=hair_mat, segs=10, rings=8))
+    elif hair_style == "parted_medium":
+        # Relaxed center-parted medium campus hair
+        parts.append(create_uv_sphere("HairPartL", head_base + Vector((0.058, -0.028, 0.168)), (0.048, 0.062, 0.046), mat=hair_mat, segs=12, rings=8))
+        parts.append(create_uv_sphere("HairPartR", head_base + Vector((-0.058, -0.028, 0.168)), (0.048, 0.062, 0.046), mat=hair_mat, segs=12, rings=8))
+        parts.append(create_uv_sphere("HairNape", head_base + Vector((0, 0.082, 0.118)), (0.076, 0.044, 0.058), mat=hair_mat, segs=12, rings=8))
     elif hair_style == "short_wavy":
         parts.append(create_uv_sphere("HairFront", head_base + Vector((0.012, -0.056, 0.178)), (0.066, 0.046, 0.028), mat=hair_mat, segs=12, rings=8))
 

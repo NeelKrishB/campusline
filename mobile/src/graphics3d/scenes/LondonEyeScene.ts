@@ -7,6 +7,7 @@ import {
   createContactShadowMesh,
   createDayNightRig,
   disposeObject3D,
+  enhanceGlbCharacterMaterial,
   enhanceLondonEyeCapsuleMaterial,
   ensureUv2,
   getArchitecturalMetalnessTexture,
@@ -27,6 +28,7 @@ import {
   type CinematicThamesWaterHandle,
   type DayNightLightRig,
   type FresnelUniformHandle,
+  type ModelAssetKey,
   type Scene3DContext,
   type Scene3DController,
 } from '../index';
@@ -145,6 +147,7 @@ export function createLondonEyeController(
   let droneTargetPos: Float32Array | null = null;
 
   const capsuleHolders: THREE.Group[] = [];
+  const podMixers: THREE.AnimationMixer[] = [];
   const capsuleFresnelHandles: FresnelUniformHandle[] = [];
   const capsuleInteriorMats: THREE.MeshStandardMaterial[] = [];
   const capsuleFrameMats: THREE.MeshStandardMaterial[] = [];
@@ -688,11 +691,28 @@ export function createLondonEyeController(
       highlightRing.scale.set(1.56, 0.94, 1.0);
       eyeGroup.add(highlightRing);
 
-      // Load Blender-authored `london_eye_capsule.glb` with shared Fresnel glass & Silver/Gold frame ribs!
-      const capsuleAsset = await loadGlbAsset('london_eye_capsule');
+      // Load Blender-authored clean `london_eye_capsule.glb` + 5 NEW distinct campus student pod characters!
+      const POD_STUDENT_KEYS: Array<{
+        key: ModelAssetKey;
+        clip: string;
+        seated: boolean;
+        scale: number;
+      }> = [
+        { key: 'pod_student_hoodie', clip: 'StandingGaze', seated: false, scale: 0.43 },
+        { key: 'pod_student_kurta', clip: 'SeatedPod', seated: true, scale: 0.41 },
+        { key: 'pod_student_jacket', clip: 'StandingLean', seated: false, scale: 0.44 },
+        { key: 'pod_student_cardigan', clip: 'SeatedPod', seated: true, scale: 0.41 },
+        { key: 'pod_student_tee', clip: 'StandingPhoto', seated: false, scale: 0.42 },
+      ];
+
+      const [capsuleAsset, ...studentAssets] = await Promise.all([
+        loadGlbAsset('london_eye_capsule'),
+        ...POD_STUDENT_KEYS.map((spec) => loadGlbAsset(spec.key).catch(() => null)),
+      ]);
       capsuleFresnelHandles.length = 0;
       capsuleInteriorMats.length = 0;
       capsuleFrameMats.length = 0;
+      podMixers.length = 0;
 
       const { root: enhancedCapsuleTemplate } = cloneGlbInstance(capsuleAsset, {
         cloneMaterials: true,
@@ -705,6 +725,17 @@ export function createLondonEyeController(
           }
         },
       });
+
+      // Exact non-clipping capsule interior slots (floor deck top y=-0.41, center bench spans x∈[-0.49,0.49], z∈[-0.15,0.15])
+      const STANDING_SLOTS: Array<{ pos: [number, number, number]; rotY: number }> = [
+        { pos: [-0.46, -0.41, 0.27], rotY: 0.35 },
+        { pos: [0.46, -0.41, -0.26], rotY: Math.PI - 0.35 },
+        { pos: [-0.52, -0.41, -0.24], rotY: Math.PI + 0.42 },
+      ];
+      const SEATED_SLOTS: Array<{ pos: [number, number, number]; rotY: number }> = [
+        { pos: [-0.18, -0.41, 0.04], rotY: 0.0 },
+        { pos: [0.20, -0.41, -0.04], rotY: Math.PI },
+      ];
 
       const lodCapCount = Math.min(CAPSULE_COUNT_ULTRA, profileConfig.capsuleCount);
       const radPerPod = (Math.PI * 2) / lodCapCount;
@@ -721,6 +752,50 @@ export function createLondonEyeController(
         // Orient capsule axis perpendicular to rim so edge-on viewer looks straight into the curved glass pod!
         podModel.rotation.y = Math.PI / 2;
         podModel.scale.setScalar(1.36);
+
+        // Populate pods with distinct combinations of the 5 NEW rigged campus student characters!
+        // Focal pod (i=0) and immediate neighbours above (1..3) and below (lodCapCount-3..lodCapCount-1)
+        // are ALWAYS populated so adjacent pods in the hero framing showcase lively diverse students,
+        // plus evenly distributed pods around the rim to keep mobile GPU draw calls smooth.
+        const nearHero = i <= 3 || i >= lodCapCount - 3;
+        const distributedPop = profileConfig.profile === 'ultra' ? i % 2 === 0 : i % 3 === 0;
+        if (nearHero || distributedPop) {
+          const standingIndices = [0, 2, 4];
+          const seatedIndices = [1, 3];
+          const stIdx = standingIndices[i % standingIndices.length];
+          const seIdx = seatedIndices[i % seatedIndices.length];
+          const occupants = i % 2 === 0 || i <= 2 || i >= lodCapCount - 2 ? [stIdx, seIdx] : [i % 5];
+
+          occupants.forEach((charIdx, occSlot) => {
+            const asset = studentAssets[charIdx];
+            const spec = POD_STUDENT_KEYS[charIdx];
+            if (!asset) return;
+            const inst = cloneGlbInstance(asset, {
+              castShadow: false,
+              receiveShadow: true,
+              cloneMaterials: true,
+              onMaterial: (mat, meshName) => enhanceGlbCharacterMaterial(mat, meshName, { isDark }),
+            });
+            const slot = spec.seated
+              ? SEATED_SLOTS[(i + occSlot) % SEATED_SLOTS.length]
+              : STANDING_SLOTS[(i + occSlot) % STANDING_SLOTS.length];
+            inst.root.position.set(slot.pos[0], slot.pos[1], slot.pos[2]);
+            inst.root.rotation.y = slot.rotY;
+            inst.root.scale.setScalar(spec.scale);
+            podModel.add(inst.root);
+
+            const action = inst.actions[spec.clip] || Object.values(inst.actions)[0];
+            if (action) {
+              action.reset();
+              action.setLoop(THREE.LoopRepeat, Infinity);
+              action.time = ((i * 0.73 + occSlot * 1.1) % 2.4);
+              action.play();
+              inst.mixer.update(0.016); // Bake initial seated/standing pose immediately for frame 1!
+              podMixers.push(inst.mixer);
+            }
+          });
+        }
+
         holder.add(podModel);
 
         const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.30, 0.44), darkCollarMat);
@@ -1183,17 +1258,17 @@ export function createLondonEyeController(
       nightLightsGroup.visible = isDark;
       rootGroup.add(nightLightsGroup);
 
-      // Initial EDGE-ON 78% CAPSULE CAMERA FRAMING!
+      // Initial EDGE-ON HERO CAPSULE CAMERA FRAMING (§8 zoomed out for architectural breathing room on mobile & web!)
       const initPortrait = ctx.width / Math.max(ctx.height, 1) < 0.85;
-      camera.fov = initPortrait ? 52 : 44;
+      camera.fov = initPortrait ? 55 : 47;
       camera.aspect = Math.max(ctx.width, 1) / Math.max(ctx.height, 1);
       camera.updateProjectionMatrix();
 
       // Focal 3-o'clock capsule sits at (WHEEL_CENTER.x + WHEEL_RADIUS + 1.05, WHEEL_CENTER.y, WHEEL_CENTER.z)
-      // = (10.65, 15.0, -2.0). Placing camera edge-on beside the rim frames the hero glass capsule prominently
-      // in the upper-center above the Liquid Glass card, with neighboring pods above/below & London skyline behind!
-      camPos.set(initPortrait ? 20.6 : 18.6, initPortrait ? 14.3 : 14.5, initPortrait ? 6.2 : 6.6);
-      camLook.set(initPortrait ? 7.4 : 5.4, initPortrait ? 13.7 : 14.3, initPortrait ? -3.4 : -4.2);
+      // = (10.65, 15.0, -2.0). Pulled-back edge-on framing reveals the circular wheel rim, spokes,
+      // neighbouring populated capsules above & below, A-frame supports, Thames & Big Ben skyline cleanly!
+      camPos.set(initPortrait ? 25.2 : 22.8, initPortrait ? 14.5 : 14.6, initPortrait ? 10.6 : 10.2);
+      camLook.set(initPortrait ? 6.8 : 4.6, initPortrait ? 13.7 : 14.1, initPortrait ? -2.8 : -3.6);
       camera.position.copy(camPos);
       camera.lookAt(camLook);
 
@@ -1202,7 +1277,7 @@ export function createLondonEyeController(
 
     onResize(width: number, height: number, ctx: Scene3DContext) {
       const isPortrait = width / Math.max(height, 1) < 0.85;
-      const targetFov = isPortrait ? 52 : 44;
+      const targetFov = isPortrait ? 55 : 47;
       if (ctx.camera.fov !== targetFov) {
         ctx.camera.fov = targetFov;
         ctx.camera.updateProjectionMatrix();
@@ -1244,6 +1319,9 @@ export function createLondonEyeController(
       }
       for (let i = 0; i < capsuleHolders.length; i++) {
         capsuleHolders[i].rotation.z = -smoothWheelAngle + capsuleSway;
+      }
+      for (let i = 0; i < podMixers.length; i++) {
+        podMixers[i].update(dt);
       }
 
       // Night Mode travelling golden LED pulse chasing smoothly around wheel circumference!
@@ -1358,9 +1436,9 @@ export function createLondonEyeController(
         }
       }
 
-      // 7. EDGE-ON 78% CAPSULE CAMERA COMPOSITION + 900ms Empty Front-View Swing + Pod Dive + Gyro Parallax!
+      // 7. ZOOMED-OUT EDGE-ON CAPSULE CAMERA COMPOSITION (§8) + Open Pod Skyline Vantage (§11) + Empty Front-View Swing!
       const isPortrait = ctx.width / Math.max(ctx.height, 1) < 0.85;
-      const desiredFov = isPortrait ? 52 : 44;
+      const desiredFov = isPortrait ? 55 : 47;
       if (ctx.camera.fov !== desiredFov) {
         ctx.camera.fov = desiredFov;
         ctx.camera.updateProjectionMatrix();
@@ -1374,24 +1452,42 @@ export function createLondonEyeController(
       const gyroX = ctx.gyroTilt.x * 0.65;
       const gyroY = ctx.gyroTilt.y * 0.38;
 
-      // Pod Dive: flies straight toward & through the foreground capsule glass with selective DoF!
+      // Open Pod Vantage (§11): glides smoothly beside/inside the focal glass capsule looking across
+      // the London Eye structural rim, Thames river, and Big Ben / Westminster skyline behind the frosted modal!
       const dive = THREE.MathUtils.clamp(state.zoomProgress || 0, 0, 1);
-      ctx.dofFocus = dive * 0.72;
-      ctx.cinematicBoost = dive * 0.55;
+      ctx.dofFocus = dive * 0.24;
+      ctx.cinematicBoost = dive * 0.38;
 
-      // Foreground focal capsule world position = (10.65, 15.0, -2.0)
-      const edgeX = (isPortrait ? 20.6 : 18.6) + gyroX - dive * 6.8;
-      const edgeY = (isPortrait ? 14.3 : 14.5) + gyroY + dive * 0.35;
-      const edgeZ = (isPortrait ? 6.2 : 6.6) - dive * 5.6;
+      // Pulled-back edge-on framing (§8): keeps focal 3-o'clock capsule (10.65, 15.0, -2.0) prominent
+      // while revealing full wheel curvature, spokes, neighbouring pods, Thames & Big Ben skyline!
+      const baseEdgeX = isPortrait ? 25.2 : 22.8;
+      const baseEdgeY = isPortrait ? 14.5 : 14.6;
+      const baseEdgeZ = isPortrait ? 10.6 : 10.2;
 
-      const edgeLookX = (isPortrait ? 7.4 : 5.4) + dive * 1.4;
-      const edgeLookY = (isPortrait ? 13.7 : 14.3) - dive * 0.2;
-      const edgeLookZ = (isPortrait ? -3.4 : -4.2) - dive * 3.5;
+      const baseLookX = isPortrait ? 6.8 : 4.6;
+      const baseLookY = isPortrait ? 13.7 : 14.1;
+      const baseLookZ = isPortrait ? -2.8 : -3.6;
 
-      // Empty state: symmetrical centered front view framing the complete circle
+      // Open Pod panoramic glass vantage: frames capsule glass & wheel rim with Westminster + Thames vista behind!
+      const podCamX = 12.8;
+      const podCamY = 15.25;
+      const podCamZ = 1.65;
+      const podLookX = -3.8;
+      const podLookY = 14.35;
+      const podLookZ = -13.5;
+
+      const edgeX = THREE.MathUtils.lerp(baseEdgeX, podCamX, dive) + gyroX;
+      const edgeY = THREE.MathUtils.lerp(baseEdgeY, podCamY, dive) + gyroY;
+      const edgeZ = THREE.MathUtils.lerp(baseEdgeZ, podCamZ, dive);
+
+      const edgeLookX = THREE.MathUtils.lerp(baseLookX, podLookX, dive);
+      const edgeLookY = THREE.MathUtils.lerp(baseLookY, podLookY, dive);
+      const edgeLookZ = THREE.MathUtils.lerp(baseLookZ, podLookZ, dive);
+
+      // Empty state: symmetrical centered front view framing the complete circle with generous margin
       const frontX = WHEEL_CENTER.x + gyroX;
       const frontY = WHEEL_CENTER.y + 0.4 + gyroY * 0.5;
-      const frontZ = isPortrait ? 39.0 : 30.0;
+      const frontZ = isPortrait ? 44.0 : 34.0;
 
       const frontLookX = WHEEL_CENTER.x;
       const frontLookY = WHEEL_CENTER.y - 0.5;
@@ -1408,8 +1504,8 @@ export function createLondonEyeController(
         THREE.MathUtils.lerp(edgeLookZ, frontLookZ, emptyBlend)
       );
 
-      camPos.lerp(targetCamPos, Math.min(1, dt * 7.2));
-      camLook.lerp(targetCamLook, Math.min(1, dt * 7.2));
+      camPos.lerp(targetCamPos, Math.min(1, dt * 6.4));
+      camLook.lerp(targetCamLook, Math.min(1, dt * 6.4));
       ctx.camera.position.copy(camPos);
       ctx.camera.lookAt(camLook);
     },
@@ -1424,6 +1520,7 @@ export function createLondonEyeController(
       lightRig?.dispose();
       if (rootGroup) disposeObject3D(rootGroup);
       capsuleHolders.length = 0;
+      podMixers.length = 0;
       capsuleFresnelHandles.length = 0;
       capsuleInteriorMats.length = 0;
       capsuleFrameMats.length = 0;

@@ -37,6 +37,7 @@ interface Props {
   onOpenScannerDuty?: () => void;
   unreadCount?: number;
   paused?: boolean;
+  podOpen?: boolean;
   refreshTick: number;
 }
 
@@ -90,6 +91,7 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
   onOpenScannerDuty,
   unreadCount = 0,
   paused = false,
+  podOpen = false,
   refreshTick,
 }) => {
   const { theme, toggleTheme } = useTheme();
@@ -284,6 +286,11 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
     sceneStateRef.current.timeOfDayHour = timeHour;
   }, [timeHour]);
 
+  // §11 Open Pod Glass Vantage: keep 3D camera gliding smoothly into the focal pod skyline vantage while open!
+  useEffect(() => {
+    sceneStateRef.current.zoomProgress = podOpen ? 1 : 0;
+  }, [podOpen]);
+
   const dragStartPos = useRef(0);
   const panResponder = useMemo(
     () =>
@@ -341,7 +348,6 @@ export const EventsFerrisWheelScreen: React.FC<Props> = ({
       Animated.timing(zoomScale, { toValue: 1.07, duration: 210, useNativeDriver: true }),
       Animated.timing(zoomScale, { toValue: 1, duration: 110, useNativeDriver: true }),
     ]).start(() => {
-      sceneStateRef.current.zoomProgress = 0;
       onOpenEvent(eventId);
     });
   };

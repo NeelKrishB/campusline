@@ -80,25 +80,25 @@ export function createTicketCounterController(
   };
 
   const applyTheme = (isDark: boolean, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => {
-    scene.background = new THREE.Color(isDark ? 0x091124 : 0x2c2017);
-    renderer.toneMappingExposure = isDark ? 1.14 : 1.02;
+    scene.background = new THREE.Color(isDark ? 0x091124 : 0x2f343d);
+    renderer.toneMappingExposure = isDark ? 1.14 : 0.94;
     if (hemiLight) {
-      hemiLight.color.setHex(isDark ? 0x4b6390 : 0xfff3de);
-      hemiLight.groundColor.setHex(isDark ? 0x2a1b10 : 0x4a3420);
-      hemiLight.intensity = isDark ? 0.92 : 1.24;
+      hemiLight.color.setHex(isDark ? 0x4b6390 : 0xf4f7fb);
+      hemiLight.groundColor.setHex(isDark ? 0x2a1b10 : 0x4b4744);
+      hemiLight.intensity = isDark ? 0.92 : 1.08;
     }
     if (keyLight) {
-      keyLight.color.setHex(isDark ? 0xffd584 : 0xfff4df);
-      keyLight.intensity = isDark ? 1.82 : 2.15;
+      keyLight.color.setHex(isDark ? 0xffd584 : 0xfffaf2);
+      keyLight.intensity = isDark ? 1.82 : 1.72;
     }
     if (lampLight) {
-      lampLight.intensity = isDark ? 12.0 : 6.4;
+      lampLight.intensity = isDark ? 12.0 : 2.8;
     }
     if (lampHalo) {
-      (lampHalo.material as THREE.SpriteMaterial).opacity = isDark ? 0.65 : 0.30;
+      (lampHalo.material as THREE.SpriteMaterial).opacity = isDark ? 0.65 : 0.16;
     }
     if (wallMat) {
-      wallMat.color.setHex(isDark ? 0x131e36 : 0xdfd0b6);
+      wallMat.color.setHex(isDark ? 0x131e36 : 0xe5e3de);
     }
     if (marbleMat) {
       marbleMat.map = getMarbleTexture(isDark, 2, 1);
@@ -111,22 +111,22 @@ export function createTicketCounterController(
   return {
     async init(ctx: Scene3DContext) {
       const { scene, camera, renderer, isDark, profileConfig } = ctx;
-      scene.background = new THREE.Color(isDark ? 0x091124 : 0x2c2017);
-      renderer.toneMappingExposure = isDark ? 1.14 : 1.02;
+      scene.background = new THREE.Color(isDark ? 0x091124 : 0x2f343d);
+      renderer.toneMappingExposure = isDark ? 1.14 : 0.94;
       envHandle = attachPrecomputedEnvironment(scene, renderer, isDark ? 'night' : 'morning');
 
       rootGroup = new THREE.Group();
       scene.add(rootGroup);
 
-      // Architectural Warm Key + Banker's Lamp + Rim Fill
+      // Architectural Balanced Daylight / Cozy Warm Night Key + Banker's Lamp + Rim Fill
       hemiLight = new THREE.HemisphereLight(
-        isDark ? 0x4b6390 : 0xfff3de,
-        isDark ? 0x2a1b10 : 0x4a3420,
-        isDark ? 0.92 : 1.24
+        isDark ? 0x4b6390 : 0xf4f7fb,
+        isDark ? 0x2a1b10 : 0x4b4744,
+        isDark ? 0.92 : 1.08
       );
       scene.add(hemiLight);
 
-      keyLight = new THREE.DirectionalLight(isDark ? 0xffd584 : 0xfff4df, isDark ? 1.82 : 2.15);
+      keyLight = new THREE.DirectionalLight(isDark ? 0xffd584 : 0xfffaf2, isDark ? 1.82 : 1.72);
       keyLight.position.set(2.4, 3.8, 3.2);
       if (profileConfig.enableRealtimeShadows && renderer.shadowMap.enabled) {
         keyLight.castShadow = true;
@@ -141,7 +141,7 @@ export function createTicketCounterController(
       }
       scene.add(keyLight);
 
-      lampLight = new THREE.PointLight(0xffcf6a, isDark ? 12.0 : 6.4, 7.2, 1.6);
+      lampLight = new THREE.PointLight(0xffcf6a, isDark ? 12.0 : 2.8, 7.2, 1.6);
       lampLight.position.set(-0.96, 1.50, 0.36);
       scene.add(lampLight);
 
@@ -207,7 +207,7 @@ export function createTicketCounterController(
       });
 
       wallMat = new THREE.MeshStandardMaterial({
-        color: isDark ? 0x131e36 : 0xdfd0b6,
+        color: isDark ? 0x131e36 : 0xe5e3de,
         aoMap: cornerAo,
         aoMapIntensity: 0.48,
         roughness: 0.78,
@@ -421,7 +421,7 @@ export function createTicketCounterController(
       lampShadow.position.set(-0.98, 1.098, 0.36);
       rootGroup.add(lampShadow);
 
-      lampHalo = createBloomHaloSprite({ color: 0xffd166, scale: 0.92, opacity: isDark ? 0.65 : 0.30 });
+      lampHalo = createBloomHaloSprite({ color: 0xffd166, scale: 0.92, opacity: isDark ? 0.65 : 0.16 });
       lampHalo.position.set(-0.92, 1.44, 0.42);
       rootGroup.add(lampHalo);
 
@@ -503,16 +503,26 @@ export function createTicketCounterController(
       attendantRoot = inst.root;
       mixer = inst.mixer;
       actions = inst.actions;
-      attendantRoot.position.set(0, 0.14, -0.34);
-      attendantRoot.scale.setScalar(1.02);
+      attendantRoot.position.set(0, 0.08, -0.36);
+      attendantRoot.scale.setScalar(0.94);
       rootGroup.add(attendantRoot);
       playClip('Idle', 0.1, true);
 
-      camera.fov = 38;
-      camera.aspect = Math.max(ctx.width, 1) / Math.max(ctx.height, 1);
+      const initAspect = Math.max(ctx.width, 1) / Math.max(ctx.height, 1);
+      camera.fov = initAspect < 1.35 ? 43 : 38;
+      camera.aspect = initAspect;
       camera.updateProjectionMatrix();
       camera.position.copy(camPos);
       camera.lookAt(camLook);
+    },
+
+    onResize(width: number, height: number, ctx: Scene3DContext) {
+      const aspect = Math.max(width, 1) / Math.max(height, 1);
+      const nextFov = aspect < 1.35 ? 43 : 38;
+      if (ctx.camera.fov !== nextFov) {
+        ctx.camera.fov = nextFov;
+        ctx.camera.updateProjectionMatrix();
+      }
     },
 
     update(dt: number, elapsed: number, ctx: Scene3DContext) {
@@ -521,7 +531,7 @@ export function createTicketCounterController(
 
       // Subtle living attendant breathing & friendly counter glancing when idle
       if (attendantRoot && !state.tearing) {
-        attendantRoot.position.y = 0.14 + Math.sin(elapsed * 2.1) * 0.008;
+        attendantRoot.position.y = 0.08 + Math.sin(elapsed * 2.1) * 0.008;
         attendantRoot.rotation.y = Math.sin(elapsed * 0.72) * 0.09;
       }
 
@@ -628,15 +638,24 @@ export function createTicketCounterController(
         pos.needsUpdate = true;
       }
 
-      // Camera breathes subtly + <= 4 deg gyro parallax + zooms gently toward handed ticket!
-      const gyroX = ctx.gyroTilt.x * 0.14;
-      const gyroY = ctx.gyroTilt.y * 0.08;
+      // Responsive framing: keep full attendant (head through hands & counter) inside frame on mobile AND desktop!
+      const aspect = Math.max(ctx.width, 1) / Math.max(ctx.height, 1);
+      const isNarrow = aspect < 1.35;
+      const desiredFov = isNarrow ? 43 : 38;
+      if (ctx.camera.fov !== desiredFov) {
+        ctx.camera.fov = desiredFov;
+        ctx.camera.updateProjectionMatrix();
+      }
+      const baseZ = isNarrow ? 3.22 : 2.86;
+      const tearZ = isNarrow ? 2.68 : 2.38;
+      const gyroX = ctx.gyroTilt.x * 0.10;
+      const gyroY = ctx.gyroTilt.y * 0.06;
       camPos.set(
-        Math.sin(elapsed * 0.42) * 0.07 + gyroX,
-        THREE.MathUtils.lerp(1.56, 1.48, tearBlend) + Math.cos(elapsed * 0.34) * 0.025 + gyroY,
-        THREE.MathUtils.lerp(2.72, 2.22, tearBlend)
+        Math.sin(elapsed * 0.42) * 0.05 + gyroX,
+        THREE.MathUtils.lerp(1.52, 1.46, tearBlend) + Math.cos(elapsed * 0.34) * 0.02 + gyroY,
+        THREE.MathUtils.lerp(baseZ, tearZ, tearBlend)
       );
-      camLook.set(0, THREE.MathUtils.lerp(1.38, 1.36, tearBlend), THREE.MathUtils.lerp(-0.12, 0.42, tearBlend));
+      camLook.set(0, THREE.MathUtils.lerp(1.36, 1.34, tearBlend), THREE.MathUtils.lerp(-0.16, 0.36, tearBlend));
       ctx.camera.position.copy(camPos);
       ctx.camera.lookAt(camLook);
     },

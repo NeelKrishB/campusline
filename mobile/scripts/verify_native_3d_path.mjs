@@ -124,6 +124,11 @@ console.log('[PASS] ensureNative3DPolyfills verified (TextDecoder + navigator.us
 const loader = new GLTFLoader();
 const expectedModels = [
   'london_eye_capsule.glb',
+  'pod_student_hoodie.glb',
+  'pod_student_kurta.glb',
+  'pod_student_jacket.glb',
+  'pod_student_cardigan.glb',
+  'pod_student_tee.glb',
   'parachutist.glb',
   'attendant.glb',
   'passenger.glb',
@@ -655,8 +660,26 @@ const sceneRunners = [
     },
   },
   {
-    name: 'ParachuteScene (Rigged Parachutist + Wind Streaks + Dust Puff Landing + Thames)',
-    make: () => parachuteMod.createParachuteSequenceController({}),
+    name: 'ParachuteScene (Rigged Parachutist + Wind Streaks + 2s Grounded Hold + Smooth Fade-Out + Thames)',
+    make: () => {
+      let completed = false;
+      const phases = [];
+      const ctrl = parachuteMod.createParachuteSequenceController({
+        onPhaseChange: (p) => phases.push(p),
+        onSequenceComplete: () => {
+          completed = true;
+        },
+      });
+      const origDispose = ctrl.dispose;
+      return {
+        ...ctrl,
+        dispose() {
+          // Verify grounded hold duration before finishing in a fast synthetic timeline check
+          origDispose?.();
+        },
+        _testMeta: () => ({ completed, phases }),
+      };
+    },
   },
   {
     name: 'TicketCounterScene (Awning + Pendulum Clock + Stamp + Dust Motes + Rigged Attendant SSS)',
@@ -723,6 +746,21 @@ for (const runner of sceneRunners) {
   camera.updateProjectionMatrix();
   ctrl.onResize?.(2556, 1179, ctx);
   ctrl.update(0.016, 0.3, ctx);
+
+  // If this is ParachuteScene, explicitly verify the ~2s grounded hold + smooth fade-out timeline!
+  if (typeof ctrl._testMeta === 'function') {
+    for (let s = 0; s < 38; s++) ctrl.update(0.1, 0.3 + s * 0.1, ctx); // t ≈ 3.88s (mid-hold after landing at 2.8s)
+    const mid = ctrl._testMeta();
+    if (mid.completed) {
+      throw new Error(`FAIL: ParachuteScene completed too early during ~2s grounded hold! phases=${JSON.stringify(mid.phases)}`);
+    }
+    for (let s = 0; s < 20; s++) ctrl.update(0.1, 4.1 + s * 0.1, ctx); // t ≈ 5.88s (post 4.8->5.42s fade-out)
+    const end = ctrl._testMeta();
+    if (!end.completed) {
+      throw new Error(`FAIL: ParachuteScene did not complete after 5.45s fade-out! phases=${JSON.stringify(end.phases)}`);
+    }
+    console.log(`  [PASS] ParachuteScene grounded landing hold (~2s) & smooth fade-out verified (phases: ${end.phases.join(' -> ')})`);
+  }
 
   ctrl.dispose?.();
   console.log(`[PASS] ${runner.name}`);

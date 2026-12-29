@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Linking,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -11,6 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import { formatCollegeTime, formatRupees, getUserTimezone } from '../api/http';
 import { eventsApi } from '../api/services/eventsApi';
@@ -34,6 +36,8 @@ import { CreateEventModal } from './CreateEventModal';
 
 interface Props {
   eventId: string | null;
+  podGlassMode?: boolean;
+  onHeavyOverlayChange?: (occluded: boolean) => void;
   onClose: () => void;
   onOpenTeammates: (eventId: string) => void;
   onOpenWallet: () => void;
@@ -42,6 +46,8 @@ interface Props {
 
 export const EventDetailModal: React.FC<Props> = ({
   eventId,
+  podGlassMode = false,
+  onHeavyOverlayChange,
   onClose,
   onOpenTeammates,
   onOpenWallet,
@@ -84,6 +90,14 @@ export const EventDetailModal: React.FC<Props> = ({
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [showScannerRoster, setShowScannerRoster] = useState(false);
   const [showEditEvent, setShowEditEvent] = useState(false);
+
+  useEffect(() => {
+    const heavy = Boolean(eventId && (showParachute || showQrScanner || showEditEvent || checkoutPayload));
+    onHeavyOverlayChange?.(heavy);
+    return () => {
+      onHeavyOverlayChange?.(false);
+    };
+  }, [eventId, showParachute, showQrScanner, showEditEvent, checkoutPayload, onHeavyOverlayChange]);
 
   const clubResp = useMemo(() => {
     if (!ev || !responsibilities) return null;
@@ -310,61 +324,154 @@ export const EventDetailModal: React.FC<Props> = ({
   if (!eventId) return null;
 
   const myStatus = myReg?.status || ev?.my_registration_status || null;
+  const headerGlassBg = podGlassMode
+    ? theme.isDark
+      ? 'rgba(8, 16, 36, 0.56)'
+      : 'rgba(248, 251, 255, 0.68)'
+    : theme.bgElevated;
+  const shellGlassBg = podGlassMode
+    ? theme.isDark
+      ? 'rgba(7, 14, 30, 0.34)'
+      : 'rgba(232, 243, 255, 0.30)'
+    : theme.bg;
+  const podRimBorder = theme.isDark ? 'rgba(254, 243, 199, 0.30)' : 'rgba(255, 255, 255, 0.72)';
+  const webGlassShellStyle: any =
+    podGlassMode && Platform.OS === 'web'
+      ? { backdropFilter: 'blur(8px) saturate(145%)', WebkitBackdropFilter: 'blur(8px) saturate(145%)' }
+      : undefined;
 
   return (
-    <Modal visible={Boolean(eventId)} animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        {/* Header */}
-        <View style={[styles.header, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
-          <TouchableOpacity onPress={onClose} style={styles.backBtn}>
-            <Ionicons name="arrow-back" size={22} color={theme.text} />
-          </TouchableOpacity>
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.accent_color || theme.primary }}>
-              {(ev?.club_name || 'EVENT').toUpperCase()}
-            </Text>
-            <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }} numberOfLines={1}>
-              {ev?.title || 'Loading...'}
-            </Text>
-          </View>
-          {canManageEvent && ev && (
+    <Modal
+      visible={Boolean(eventId)}
+      transparent={podGlassMode}
+      animationType={podGlassMode ? 'fade' : 'slide'}
+      onRequestClose={onClose}
+    >
+      <View
+        style={[
+          styles.modalBackdrop,
+          {
+            backgroundColor: podGlassMode
+              ? theme.isDark
+                ? 'rgba(4, 10, 24, 0.14)'
+                : 'rgba(15, 23, 42, 0.08)'
+              : theme.bg,
+            paddingTop: podGlassMode ? (Platform.OS === 'web' ? 28 : 42) : 0,
+            paddingHorizontal: podGlassMode ? 10 : 0,
+            paddingBottom: podGlassMode ? 14 : 0,
+          },
+        ]}
+      >
+        {/* Top Panoramic Skyline Peek Strip when viewing from inside the London Eye Pod (§11) */}
+        {podGlassMode && (
+          <View style={styles.podPeekBar}>
             <TouchableOpacity
-              onPress={() => setShowEditEvent(true)}
-              style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
+              onPress={onClose}
+              style={[
+                styles.podPeekPill,
+                {
+                  backgroundColor: theme.isDark ? 'rgba(8, 16, 36, 0.60)' : 'rgba(255, 255, 255, 0.72)',
+                  borderColor: podRimBorder,
+                },
+              ]}
             >
-              <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Edit</Text>
+              <Ionicons name="aperture-outline" size={14} color={theme.isDark ? '#FDE68A' : '#0284C7'} />
+              <Text style={{ fontSize: 11, fontWeight: '900', color: theme.isDark ? '#F8FAFC' : '#0F172A' }}>
+                INSIDE LONDON EYE POD · LONDON SKYLINE LIVE
+              </Text>
+              <Ionicons name="close-circle" size={16} color={theme.textMuted} />
             </TouchableOpacity>
-          )}
-        </View>
-
-        {/* Host / Scanner Sub-Tabs */}
-        {ev && canViewHostTabs && (
-          <View style={[styles.subTabRow, { backgroundColor: theme.bgElevated, borderBottomColor: theme.border }]}>
-            {[
-              { k: 'details', l: 'Details' },
-              { k: 'sheet', l: 'Sheet' },
-              { k: 'scanner', l: 'QR & OD' },
-              { k: 'analytics', l: 'Analytics' },
-            ].map((t) => (
-              <TouchableOpacity
-                key={t.k}
-                onPress={() => (t.k === 'details' ? setTab('details') : void loadHostTab(t.k as any))}
-                style={[styles.subTab, tab === t.k && { borderBottomColor: theme.primary, borderBottomWidth: 2.5 }]}
-              >
-                <Text style={{ fontWeight: '800', fontSize: 12.5, color: tab === t.k ? theme.primary : theme.textMuted }}>
-                  {t.l}
-                </Text>
-              </TouchableOpacity>
-            ))}
           </View>
         )}
 
-        {loading || !ev ? (
-          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-            <ActivityIndicator size="large" color={theme.primary} />
+        <View
+          style={[
+            styles.podShell,
+            podGlassMode && styles.podGlassShell,
+            webGlassShellStyle,
+            {
+              backgroundColor: shellGlassBg,
+              borderColor: podGlassMode ? podRimBorder : 'transparent',
+            },
+          ]}
+        >
+          {podGlassMode && Platform.OS !== 'web' && (
+            <BlurView
+              intensity={theme.isDark ? 24 : 28}
+              tint={theme.isDark ? 'dark' : 'light'}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
+          )}
+
+          {/* Header */}
+          <View
+            style={[
+              styles.header,
+              {
+                backgroundColor: headerGlassBg,
+                borderBottomColor: podGlassMode ? podRimBorder : theme.border,
+                paddingTop: podGlassMode ? 14 : 48,
+              },
+            ]}
+          >
+            <TouchableOpacity onPress={onClose} style={styles.backBtn}>
+              <Ionicons name="arrow-back" size={22} color={theme.text} />
+            </TouchableOpacity>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 11, fontWeight: '900', color: ev?.accent_color || theme.primary }}>
+                {(ev?.club_name || 'EVENT').toUpperCase()}
+              </Text>
+              <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }} numberOfLines={1}>
+                {ev?.title || 'Loading...'}
+              </Text>
+            </View>
+            {canManageEvent && ev && (
+              <TouchableOpacity
+                onPress={() => setShowEditEvent(true)}
+                style={[styles.miniBtn, { backgroundColor: theme.primarySoft }]}
+              >
+                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Edit</Text>
+              </TouchableOpacity>
+            )}
           </View>
-        ) : (
-          <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+
+          {/* Host / Scanner Sub-Tabs */}
+          {ev && canViewHostTabs && (
+            <View
+              style={[
+                styles.subTabRow,
+                {
+                  backgroundColor: headerGlassBg,
+                  borderBottomColor: podGlassMode ? podRimBorder : theme.border,
+                },
+              ]}
+            >
+              {[
+                { k: 'details', l: 'Details' },
+                { k: 'sheet', l: 'Sheet' },
+                { k: 'scanner', l: 'QR & OD' },
+                { k: 'analytics', l: 'Analytics' },
+              ].map((t) => (
+                <TouchableOpacity
+                  key={t.k}
+                  onPress={() => (t.k === 'details' ? setTab('details') : void loadHostTab(t.k as any))}
+                  style={[styles.subTab, tab === t.k && { borderBottomColor: theme.primary, borderBottomWidth: 2.5 }]}
+                >
+                  <Text style={{ fontWeight: '800', fontSize: 12.5, color: tab === t.k ? theme.primary : theme.textMuted }}>
+                    {t.l}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {loading || !ev ? (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+              <ActivityIndicator size="large" color={theme.primary} />
+            </View>
+          ) : (
+            <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
             {banner && (
               <View
                 style={[
@@ -998,12 +1105,37 @@ export const EventDetailModal: React.FC<Props> = ({
             bumpDomain('events');
           }}
         />
+        </View>
       </View>
     </Modal>
   );
 };
 
 const styles = StyleSheet.create({
+  modalBackdrop: { flex: 1 },
+  podPeekBar: { alignItems: 'center', marginBottom: 10 },
+  podPeekPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  podShell: { flex: 1, overflow: 'hidden' },
+  podGlassShell: {
+    borderRadius: 30,
+    borderWidth: 1.4,
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.28,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 14,
+  },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 48, paddingBottom: 14, paddingHorizontal: 16, borderBottomWidth: 1 },
   backBtn: { padding: 4 },
   subTabRow: { flexDirection: 'row', borderBottomWidth: 1, paddingHorizontal: 8 },

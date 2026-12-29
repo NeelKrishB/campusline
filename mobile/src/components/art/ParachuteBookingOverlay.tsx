@@ -48,8 +48,8 @@ export const ParachuteBookingOverlay: React.FC<Props> = ({
     cardAnim.setValue(0);
     walletGlide.setValue(0);
 
-    // Safety fallback timer if device cannot sustain WebGL animation
-    const fallbackTimer = setTimeout(() => safeFinish(), 4600);
+    // Safety fallback timer if device cannot sustain WebGL animation (allows 2s post-touchdown hold + fade)
+    const fallbackTimer = setTimeout(() => safeFinish(), 6800);
     return () => clearTimeout(fallbackTimer);
   }, [visible, cardAnim, walletGlide, safeFinish]);
 
