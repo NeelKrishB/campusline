@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -11,17 +11,22 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { apiRequest, formatCollegeTime } from './src/api/client';
+import { formatCollegeTime, getUserTimezone } from './src/api/http';
+import { notificationsApi } from './src/api/services/notificationsApi';
+import type { NotificationOut } from './src/api/types';
 import { SpatialAudio } from './src/audio/spatialAudio';
 import { LiquidGlassCard } from './src/components/LiquidGlass';
+import { QrCameraScannerModal } from './src/components/QrCameraScannerModal';
 import { preloadCoreModels, preloadCorePmrems } from './src/graphics3d';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { GraphicsSettingsProvider, useGraphicsSettings } from './src/context/GraphicsSettingsContext';
+import { SyncProvider, useSync } from './src/context/SyncContext';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { CalendarScreen } from './src/screens/CalendarScreen';
 import { ChatsScreen } from './src/screens/ChatsScreen';
 import { ClubsTicketCounterScreen } from './src/screens/ClubsTicketCounterScreen';
+import { CollegeAdminDashboardScreen } from './src/screens/CollegeAdminDashboardScreen';
 import { CreateEventModal } from './src/screens/CreateEventModal';
 import { EventDetailModal } from './src/screens/EventDetailModal';
 import { EventsFerrisWheelScreen } from './src/screens/EventsFerrisWheelScreen';
@@ -32,23 +37,31 @@ import { TeammatesModal } from './src/screens/TeammatesModal';
 import { VerificationScreen } from './src/screens/VerificationScreen';
 import { WalletScreen } from './src/screens/WalletScreen';
 
-type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'chats' | 'profile';
+type MainTab = 'events' | 'clubs' | 'calendar' | 'wallet' | 'admin' | 'chats' | 'profile';
 
 const MainShell: React.FC = () => {
   const { theme } = useTheme();
-  const { user, loading } = useAuth();
+  const { user, loading, offlineMode, refreshUser } = useAuth();
   const { soundEnabled, lowFpsAdvisory, setProfile, dismissAdvisory } = useGraphicsSettings();
+  const {
+    responsibilities,
+    unreadNotifications,
+    setUnreadNotifications,
+    refreshUnreadCount,
+    bumpDomain,
+  } = useSync();
 
   const [activeTab, setActiveTab] = useState<MainTab>('events');
   const [clubFilter, setClubFilter] = useState<{ id: string; name: string } | null>(null);
   const [openEventId, setOpenEventId] = useState<string | null>(null);
   const [teammatesEventId, setTeammatesEventId] = useState<string | null>(null);
-  const [viewProfileId, setViewProfileId] = useState<string | null>(null);
   const [showFests, setShowFests] = useState(false);
   const [showCreateEvent, setShowCreateEvent] = useState(false);
   const [createEventClubId, setCreateEventClubId] = useState<string | null>(null);
   const [showNotifs, setShowNotifs] = useState(false);
-  const [notifs, setNotifs] = useState<any[]>([]);
+  const [notifs, setNotifs] = useState<NotificationOut[]>([]);
+  const [scanEvent, setScanEvent] = useState<{ id: string; title: string } | null>(null);
+  const [showScanPicker, setShowScanPicker] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
@@ -60,21 +73,54 @@ const MainShell: React.FC = () => {
     SpatialAudio.setEnabled(soundEnabled);
   }, [soundEnabled]);
 
-  const openNotifications = async () => {
-    setShowNotifs(true);
-    try {
-      const list = await apiRequest<any[]>('/api/notifications');
-      setNotifs(list);
-    } catch {}
-  };
-
   useEffect(() => {
     if (!user) {
       setActiveTab('events');
       setClubFilter(null);
       setOpenEventId(null);
+      setScanEvent(null);
+    } else if (user.role === 'college_admin' && activeTab === 'wallet') {
+      setActiveTab('admin');
+    } else if (user.role === 'faculty' && (activeTab === 'wallet' || activeTab === 'admin')) {
+      setActiveTab('events');
     }
-  }, [user]);
+  }, [user, activeTab]);
+
+  const openNotifications = async () => {
+    setShowNotifs(true);
+    try {
+      const list = await notificationsApi.list();
+      setNotifs(list);
+      await refreshUnreadCount();
+    } catch {}
+  };
+
+  const handleOpenScannerDuty = () => {
+    const duties = responsibilities?.event_scanner_duties || [];
+    if (duties.length === 1) {
+      setScanEvent({ id: duties[0].event_id, title: duties[0].event_title });
+    } else if (duties.length > 1) {
+      setShowScanPicker(true);
+    }
+  };
+
+  const tabs = useMemo(() => {
+    const base: Array<{ key: MainTab; label: string; icon: any }> = [
+      { key: 'events', label: 'Events', icon: 'aperture' },
+      { key: 'clubs', label: 'Clubs', icon: 'ticket' },
+      { key: 'calendar', label: 'Calendar', icon: 'calendar' },
+    ];
+    if (user?.role === 'student') {
+      base.push({ key: 'wallet', label: 'Wallet', icon: 'wallet' });
+    } else if (user?.role === 'college_admin') {
+      base.push({ key: 'admin', label: 'Admin', icon: 'shield-checkmark' });
+    }
+    base.push(
+      { key: 'chats', label: 'Chats', icon: 'chatbubbles' },
+      { key: 'profile', label: 'Profile', icon: 'person-circle' }
+    );
+    return base;
+  }, [user?.role]);
 
   if (loading) {
     return (
@@ -89,26 +135,43 @@ const MainShell: React.FC = () => {
     return <AuthScreen />;
   }
 
+  // Primary Role Gate 1: Founders have isolated Governance Console
   if (user.role === 'founder') {
     return <FounderDashboardScreen />;
   }
 
-  if (user.verification_status !== 'verified') {
+  // Status Gate: Any non-`active` user (pending_id, id_review, retake, rejected, disabled, graduated, pending_activation)
+  if (user.status !== 'active') {
     return <VerificationScreen />;
   }
 
-  const tabs: { key: MainTab; label: string; icon: any }[] = [
-    { key: 'events', label: 'Events', icon: 'aperture' },
-    { key: 'clubs', label: 'Clubs', icon: 'ticket' },
-    { key: 'calendar', label: 'Calendar', icon: 'calendar' },
-    { key: 'wallet', label: 'Wallet', icon: 'wallet' },
-    { key: 'chats', label: 'Chats', icon: 'chatbubbles' },
-    { key: 'profile', label: 'Profile', icon: 'person-circle' },
-  ];
+  const tz = getUserTimezone(user);
+  // I1-D2: Pause background 3D scenes whenever any modal sheet covers the viewport
+  const anyModalOpen = Boolean(
+    openEventId ||
+      teammatesEventId ||
+      showFests ||
+      showCreateEvent ||
+      showNotifs ||
+      scanEvent ||
+      showScanPicker
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <StatusBar style={theme.isDark ? 'light' : 'dark'} />
+
+      {offlineMode && (
+        <View style={styles.offlineTopBar}>
+          <Ionicons name="cloud-offline" size={14} color="#FFF" />
+          <Text style={{ color: '#FFF', fontSize: 11.5, fontWeight: '800', flex: 1 }}>
+            Offline Mode — cached Wallet passes remain available
+          </Text>
+          <TouchableOpacity onPress={() => void refreshUser()}>
+            <Text style={{ color: '#FDE68A', fontWeight: '900', fontSize: 11.5 }}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <View style={{ flex: 1 }}>
         {activeTab === 'events' && (
@@ -117,16 +180,20 @@ const MainShell: React.FC = () => {
             onClearClubFilter={() => setClubFilter(null)}
             onOpenEvent={(id) => setOpenEventId(id)}
             onOpenFests={() => setShowFests(true)}
-            onOpenNotifications={openNotifications}
+            onOpenNotifications={() => void openNotifications()}
             onOpenCreateEvent={() => {
               setCreateEventClubId(clubFilter?.id || null);
               setShowCreateEvent(true);
             }}
+            onOpenScannerDuty={handleOpenScannerDuty}
+            unreadCount={unreadNotifications}
+            paused={anyModalOpen}
             refreshTick={refreshTick}
           />
         )}
         {activeTab === 'clubs' && (
           <ClubsTicketCounterScreen
+            paused={anyModalOpen}
             onOpenClubEventsOnWheel={(club) => {
               setClubFilter(club);
               setActiveTab('events');
@@ -140,12 +207,17 @@ const MainShell: React.FC = () => {
         {activeTab === 'calendar' && (
           <CalendarScreen onOpenEvent={(id) => setOpenEventId(id)} refreshTick={refreshTick} />
         )}
-        {activeTab === 'wallet' && <WalletScreen refreshTick={refreshTick} />}
-        {activeTab === 'chats' && <ChatsScreen onViewProfile={(uid) => setViewProfileId(uid)} />}
+        {activeTab === 'wallet' && user.role === 'student' && (
+          <WalletScreen refreshTick={refreshTick} />
+        )}
+        {activeTab === 'admin' && user.role === 'college_admin' && (
+          <CollegeAdminDashboardScreen />
+        )}
+        {activeTab === 'chats' && <ChatsScreen />}
         {activeTab === 'profile' && <ProfileScreen />}
       </View>
 
-      {/* Honest ULTRA Thermal / Low-FPS Advisory Banner (offers HIGH without silently downgrading!) */}
+      {/* Honest ULTRA Thermal / Low-FPS Advisory Banner */}
       {lowFpsAdvisory && (
         <View style={styles.advisoryWrap} pointerEvents="box-none">
           <LiquidGlassCard isDark={theme.isDark} radius={18} accentBorder="#F59E0B" contentStyle={styles.advisoryInner}>
@@ -191,7 +263,12 @@ const MainShell: React.FC = () => {
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.78}
-                  style={{ fontSize: 9.5, fontWeight: active ? '900' : '700', color: active ? theme.primary : theme.textMuted, marginTop: 2 }}
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: active ? '900' : '700',
+                    color: active ? theme.primary : theme.textMuted,
+                    marginTop: 2,
+                  }}
                 >
                   {t.label}
                 </Text>
@@ -211,15 +288,18 @@ const MainShell: React.FC = () => {
         }}
         onOpenWallet={() => {
           setRefreshTick((n) => n + 1);
-          setActiveTab('wallet');
+          if (user.role === 'student') setActiveTab('wallet');
         }}
-        onChanged={() => setRefreshTick((n) => n + 1)}
+        onChanged={() => {
+          setRefreshTick((n) => n + 1);
+          bumpDomain('events', 'wallet');
+        }}
       />
 
       <TeammatesModal
         eventId={teammatesEventId}
         onClose={() => setTeammatesEventId(null)}
-        onViewProfile={(uid) => setViewProfileId(uid)}
+        onViewProfile={() => {}}
       />
 
       <FestsModal
@@ -232,14 +312,49 @@ const MainShell: React.FC = () => {
         visible={showCreateEvent}
         defaultClubId={createEventClubId}
         onClose={() => setShowCreateEvent(false)}
-        onCreated={() => setRefreshTick((n) => n + 1)}
+        onSaved={() => {
+          setRefreshTick((n) => n + 1);
+          bumpDomain('events');
+        }}
       />
 
-      {viewProfileId && (
-        <ProfileScreen viewUserId={viewProfileId} onCloseModal={() => setViewProfileId(null)} />
-      )}
+      {/* Live QR Scanner Quick Launcher */}
+      <QrCameraScannerModal
+        visible={Boolean(scanEvent)}
+        eventId={scanEvent?.id || null}
+        eventTitle={scanEvent?.title}
+        onClose={() => setScanEvent(null)}
+      />
 
-      {/* Notifications Inbox Modal */}
+      <Modal visible={showScanPicker} transparent animationType="fade" onRequestClose={() => setShowScanPicker(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.notifCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }}>Select Scanner Duty Event</Text>
+              <TouchableOpacity onPress={() => setShowScanPicker(false)}>
+                <Ionicons name="close" size={22} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+            {(responsibilities?.event_scanner_duties || []).map((d) => (
+              <TouchableOpacity
+                key={d.scanner_id}
+                onPress={() => {
+                  setShowScanPicker(false);
+                  setScanEvent({ id: d.event_id, title: d.event_title });
+                }}
+                style={[styles.notifRow, { borderColor: theme.border }]}
+              >
+                <Text style={{ fontWeight: '800', color: theme.text }}>{d.event_title}</Text>
+                <Text style={{ color: theme.textMuted, fontSize: 12 }}>
+                  {d.club_name} · {d.venue} · {formatCollegeTime(d.start_at, tz)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Notifications Inbox Modal (Backend V1 `read_at` + BL-03 unread-count workaround) */}
       <Modal visible={showNotifs} transparent animationType="slide" onRequestClose={() => setShowNotifs(false)}>
         <View style={styles.modalBackdrop}>
           <View style={[styles.notifCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>
@@ -248,8 +363,10 @@ const MainShell: React.FC = () => {
               <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
                 <TouchableOpacity
                   onPress={async () => {
-                    await apiRequest('/api/notifications/read-all', { method: 'POST' });
-                    setNotifs((prev) => prev.map((n) => ({ ...n, is_read: true })));
+                    await notificationsApi.markAllRead();
+                    const nowIso = new Date().toISOString();
+                    setNotifs((prev) => prev.map((n) => ({ ...n, read_at: n.read_at || nowIso })));
+                    setUnreadNotifications(0);
                   }}
                 >
                   <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>Mark all read</Text>
@@ -265,21 +382,34 @@ const MainShell: React.FC = () => {
                   You’re all caught up!
                 </Text>
               ) : (
-                notifs.map((n) => (
-                  <View
-                    key={n.id}
-                    style={[
-                      styles.notifRow,
-                      { borderColor: theme.border, backgroundColor: n.is_read ? 'transparent' : theme.primarySoft },
-                    ]}
-                  >
-                    <Text style={{ fontWeight: '800', color: theme.text, fontSize: 13.5 }}>{n.title}</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 12.5, marginTop: 2 }}>{n.body}</Text>
-                    <Text style={{ color: theme.textMuted, fontSize: 10.5, marginTop: 4 }}>
-                      {formatCollegeTime(n.created_at, user.college_timezone)}
-                    </Text>
-                  </View>
-                ))
+                notifs.map((n) => {
+                  const isRead = n.read_at !== null;
+                  return (
+                    <TouchableOpacity
+                      key={n.id}
+                      onPress={async () => {
+                        if (isRead) return;
+                        try {
+                          const res = await notificationsApi.markRead(n.id);
+                          setNotifs((prev) =>
+                            prev.map((x) => (x.id === n.id ? { ...x, read_at: new Date().toISOString() } : x))
+                          );
+                          setUnreadNotifications(res.unread_count);
+                        } catch {}
+                      }}
+                      style={[
+                        styles.notifRow,
+                        { borderColor: theme.border, backgroundColor: isRead ? 'transparent' : theme.primarySoft },
+                      ]}
+                    >
+                      <Text style={{ fontWeight: '800', color: theme.text, fontSize: 13.5 }}>{n.title}</Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 12.5, marginTop: 2 }}>{n.body}</Text>
+                      <Text style={{ color: theme.textMuted, fontSize: 10.5, marginTop: 4 }}>
+                        {formatCollegeTime(n.created_at, tz)}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
               )}
             </ScrollView>
           </View>
@@ -294,7 +424,9 @@ export default function App() {
     <ThemeProvider>
       <GraphicsSettingsProvider>
         <AuthProvider>
-          <MainShell />
+          <SyncProvider>
+            <MainShell />
+          </SyncProvider>
         </AuthProvider>
       </GraphicsSettingsProvider>
     </ThemeProvider>
@@ -303,6 +435,15 @@ export default function App() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  offlineTopBar: {
+    backgroundColor: '#B45309',
+    paddingTop: Platform.OS === 'ios' ? 46 : 26,
+    paddingBottom: 8,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   advisoryWrap: {
     position: 'absolute',
     left: 14,
@@ -312,53 +453,13 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     zIndex: 60,
   },
-  advisoryInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  advisoryBtn: {
-    backgroundColor: '#F59E0B',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  tabBarOuter: {
-    position: 'absolute',
-    left: 10,
-    right: 10,
-    bottom: Platform.OS === 'ios' ? 18 : 12,
-    alignItems: 'center',
-  },
-  tabBarShell: {
-    width: '100%',
-    maxWidth: 560,
-  },
-  tabBar: {
-    width: '100%',
-    height: 62,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingHorizontal: 4,
-  },
+  advisoryInner: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 },
+  advisoryBtn: { backgroundColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999 },
+  tabBarOuter: { position: 'absolute', left: 10, right: 10, bottom: Platform.OS === 'ios' ? 18 : 12, alignItems: 'center' },
+  tabBarShell: { width: '100%', maxWidth: 560 },
+  tabBar: { width: '100%', height: 62, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 4 },
   tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, paddingHorizontal: 2 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(2,6,23,0.74)', justifyContent: 'flex-end' },
-  notifCard: {
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    padding: 22,
-    borderTopWidth: 1.5,
-    maxWidth: 540,
-    width: '100%',
-    alignSelf: 'center',
-    shadowColor: '#020617',
-    shadowOffset: { width: 0, height: -8 },
-    shadowOpacity: 0.26,
-    shadowRadius: 22,
-    elevation: 14,
-  },
+  notifCard: { borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 22, borderTopWidth: 1.5, maxWidth: 540, width: '100%', alignSelf: 'center' },
   notifRow: { padding: 13, borderRadius: 14, borderBottomWidth: 1, marginBottom: 6 },
 });

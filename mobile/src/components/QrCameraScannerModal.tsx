@@ -560,7 +560,7 @@ const styles = StyleSheet.create({
   modeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 11, borderRadius: 14, borderWidth: 1.2 },
   cameraWrap: { height: 280, borderRadius: 18, overflow: 'hidden', position: 'relative', justifyContent: 'center', alignItems: 'center', backgroundColor: '#020617' },
   aimFrame: { width: 190, height: 190, borderWidth: 2.5, borderColor: '#FBBF24', borderRadius: 20 },
-  busyOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(2,6,23,0.45)', alignItems: 'center', justifyContent: 'center' },
+  busyOverlay: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(2,6,23,0.45)', alignItems: 'center', justifyContent: 'center' },
   permBox: { padding: 24, alignItems: 'center' },
   primaryBtn: { paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
   primaryBtnText: { color: '#FFF', fontWeight: '800', fontSize: 13.5 },

@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, formatCollegeTime, formatRupees } from '../api/client';
-import { PaymentOrderPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
+import { CheckoutModalPayload, RazorpayCheckoutModal } from '../components/RazorpayCheckoutModal';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -29,10 +29,10 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
   const [loading, setLoading] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [clashes, setClashes] = useState<any[]>([]);
-  const [checkoutOrder, setCheckoutOrder] = useState<PaymentOrderPayload | null>(null);
+  const [checkoutPayload, setCheckoutPayload] = useState<CheckoutModalPayload | null>(null);
   const [pickedSubEvents, setPickedSubEvents] = useState<string[]>([]);
 
-  // Faculty create fest
+  // College admin create fest (full P1 Fests overhaul scheduled in Milestone 2)
   const [showCreate, setShowCreate] = useState(false);
   const [festName, setFestName] = useState('');
   const [festOdMode, setFestOdMode] = useState<'per_day' | 'per_sub_event'>('per_sub_event');
@@ -40,11 +40,10 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
   const loadFests = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await apiRequest<any[]>('/api/fests');
+      const list = await apiRequest<any[]>('/fests');
       setFests(list);
       if (list.length > 0) {
-        const detail = await apiRequest(`/api/fests/${list[0].id}`);
-        setSelectedFest(detail);
+        setSelectedFest(list[0]);
       }
     } catch {}
     finally {
@@ -61,8 +60,8 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
   }, [visible, loadFests]);
 
   const selectFest = async (id: string) => {
-    const detail = await apiRequest(`/api/fests/${id}`);
-    setSelectedFest(detail);
+    const found = fests.find((f) => f.id === id) || null;
+    setSelectedFest(found);
     setPickedSubEvents([]);
     setClashes([]);
   };
@@ -80,7 +79,7 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
             <Text style={{ fontSize: 10, fontWeight: '900', color: '#7C3AED', letterSpacing: 1.2 }}>COLLEGE-WIDE FESTS & PASSES</Text>
             <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text }}>Fests Hub</Text>
           </View>
-          {user?.role === 'faculty_management' && (
+          {user?.role === 'college_admin' && (
             <TouchableOpacity onPress={() => setShowCreate((v) => !v)} style={styles.addBtn}>
               <Text style={{ color: '#FFF', fontWeight: '800', fontSize: 12 }}>+ Fest</Text>
             </TouchableOpacity>
@@ -94,7 +93,7 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
             </View>
           )}
 
-          {showCreate && user?.role === 'faculty_management' && (
+          {showCreate && user?.role === 'college_admin' && (
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: '#7C3AED', gap: 10 }]}>
               <Text style={{ fontWeight: '900', color: theme.text }}>Launch College-Wide Fest</Text>
               <TextInput
@@ -189,11 +188,16 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                           const res = await apiRequest(`/api/fests/${selectedFest.id}/passes/${p.id}/purchase`, {
                             method: 'POST',
                           });
-                          if (res.confirmed) {
-                            setBanner(`Purchased ${p.name}! Select your sub-events below.`);
-                            selectFest(selectedFest.id);
-                          } else if (res.payment_required) {
-                            setCheckoutOrder(res.payment);
+                          if (res.status === 'confirmed') {
+                            setBanner(`Purchased ${p.name}!`);
+                            loadFests();
+                          } else if (res.payment_order) {
+                            setCheckoutPayload({
+                              kind: 'fest',
+                              title: p.name,
+                              order: res.payment_order,
+                              reservationExpiresAt: res.reservation_expires_at,
+                            });
                           }
                         } catch (e: any) {
                           setBanner(e.message);
@@ -233,32 +237,12 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                         <View style={{ flex: 1 }}>
                           <Text style={{ fontWeight: '800', color: theme.text }}>{se.title}</Text>
                           <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
-                            {formatCollegeTime(se.start_at)} · {se.seats.available_seats} seats open
+                            {formatCollegeTime(se.start_at)} · {se.seats_remaining ?? 0} seats open
                           </Text>
                         </View>
                       </TouchableOpacity>
                     );
                   })}
-                  <TouchableOpacity
-                    style={[styles.primaryBtn, { backgroundColor: '#059669' }]}
-                    onPress={async () => {
-                      if (pickedSubEvents.length === 0) return;
-                      try {
-                        const pp = selectedFest.my_pass_purchases[0];
-                        const res = await apiRequest(`/api/fests/pass-purchases/${pp.id}/select-events`, {
-                          method: 'POST',
-                          body: { event_ids: pickedSubEvents },
-                        });
-                        setClashes(res.time_clashes || []);
-                        setBanner(`Booked ${res.created_registration_ids.length} sub-event(s) with your Fest Pass!`);
-                        selectFest(selectedFest.id);
-                      } catch (e: any) {
-                        setBanner(e.message);
-                      }
-                    }}
-                  >
-                    <Text style={{ color: '#FFF', fontWeight: '800' }}>Confirm Sub-Event Selection</Text>
-                  </TouchableOpacity>
                 </View>
               )}
 
@@ -275,7 +259,7 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
                 >
                   <Text style={{ fontWeight: '900', color: theme.text, fontSize: 15 }}>{se.title}</Text>
                   <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
-                    {formatCollegeTime(se.start_at)} · {se.venue} · {se.seats.available_seats} seats open
+                    {formatCollegeTime(se.start_at)} · {se.venue} · {se.seats_remaining ?? 0} seats open
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -284,16 +268,16 @@ export const FestsModal: React.FC<Props> = ({ visible, onClose, onOpenEvent }) =
         </ScrollView>
 
         <RazorpayCheckoutModal
-          visible={Boolean(checkoutOrder)}
-          payment={checkoutOrder}
-          onClose={() => setCheckoutOrder(null)}
-          onSuccess={() => {
-            setCheckoutOrder(null);
-            setBanner('Fest Pass payment confirmed! You can now pick sub-events and view your pass in Wallet.');
-            if (selectedFest) selectFest(selectedFest.id);
+          visible={Boolean(checkoutPayload)}
+          payload={checkoutPayload}
+          onClose={() => setCheckoutPayload(null)}
+          onConfirmed={() => {
+            setCheckoutPayload(null);
+            setBanner('Fest Pass payment confirmed! View your pass in Wallet.');
+            loadFests();
           }}
-          onFailure={(msg) => {
-            setCheckoutOrder(null);
+          onFailedOrCancelled={(msg: string) => {
+            setCheckoutPayload(null);
             setBanner(msg);
           }}
         />
