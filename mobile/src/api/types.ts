@@ -1004,6 +1004,8 @@ export interface FestPassPurchaseOut {
   selected_event_ids?: string[];
   qr_payload?: string | null;
   provider_order_id?: string | null;
+  pass_type?: string;
+  refund_id?: string | null;
   reservation_expires_at?: string | null;
   created_at: string;
 }

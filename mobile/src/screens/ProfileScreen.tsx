@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   ScrollView,
   StyleSheet,
   Switch,
@@ -11,21 +10,59 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { apiRequest } from '../api/client';
+import { ApiError, formatCollegeTime, getUserTimezone } from '../api/http';
+import { IMAGE_UPLOAD_RULE, pickLocalFile } from '../api/multipart';
+import { festsSocialApi, ProfileMeOut } from '../api/services/festsSocialApi';
+import { notificationsApi } from '../api/services/notificationsApi';
+import type { NotificationPreferencesOut, UserStatus } from '../api/types';
+import { AuthImage } from '../components/AuthImage';
 import { LiquidGlassCard } from '../components/LiquidGlass';
 import { useAuth } from '../context/AuthContext';
 import { useGraphicsSettings } from '../context/GraphicsSettingsContext';
 import { useTheme } from '../theme/ThemeContext';
 
+const STATUS_COPY: Record<UserStatus, { label: string; color: string; note: string }> = {
+  active: { label: 'Active', color: '#059669', note: 'Your account is fully verified.' },
+  pending_id: { label: 'ID required', color: '#D97706', note: 'Upload your college ID to unlock campus features.' },
+  id_review: { label: 'ID under review', color: '#0EA5E9', note: 'Your ID is being reviewed by your college.' },
+  retake: { label: 'Retake ID photo', color: '#D97706', note: 'Your ID photo needs to be retaken.' },
+  rejected: { label: 'ID rejected', color: '#DC2626', note: 'Your ID was rejected. Contact your college administrator.' },
+  disabled: { label: 'Disabled', color: '#DC2626', note: 'Your account is disabled.' },
+  graduated: { label: 'Graduated', color: '#64748B', note: 'Your account has been archived after graduation.' },
+  pending_activation: { label: 'Activation pending', color: '#D97706', note: 'Check your email for the activation link.' },
+};
+
+const ROLE_LABEL: Record<string, string> = {
+  student: 'Student',
+  faculty: 'Faculty / Management',
+  college_admin: 'College Administrator',
+  founder: 'Founder',
+};
+
+const PREF_ROWS: { k: keyof NotificationPreferencesOut; l: string }[] = [
+  { k: 'in_app_enabled', l: 'In-app notifications' },
+  { k: 'email_enabled', l: 'Email notifications' },
+  { k: 'event_reminders_enabled', l: 'Event reminders' },
+  { k: 'club_updates_enabled', l: 'Club updates' },
+  { k: 'forum_mentions_enabled', l: 'Forum mentions' },
+];
+
+const toLines = (v: string[]) => v.join('\n');
+const fromLines = (t: string) =>
+  t
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
 /**
- * Luggage-Tag Travel Profile + Global 3D Graphics Settings (HIGH / ULTRA) & Preferences.
+ * P1 Profile (Backend V1): `GET/PUT /profile/me`, `POST /profile/avatar`, `GET /profile/avatar/{user_id}`,
+ * `GET/PUT /notifications/preferences` (5 keys). Plus the existing HIGH/ULTRA 3D graphics controls.
+ * Backend V1 exposes NO endpoint to view other users' profiles, so this screen is self-only.
+ * `PUT /profile/me` replaces all five lists, so every save sends the full set.
  */
-export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?: () => void }> = ({
-  viewUserId,
-  onCloseModal,
-}) => {
+export const ProfileScreen: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
-  const { user, logout } = useAuth();
+  const { user, logout, offlineMode, refreshUser } = useAuth();
   const {
     profile: gfxProfile,
     shadowSoftness,
@@ -36,239 +73,390 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
     setGyroEnabled,
     setSoundEnabled,
   } = useGraphicsSettings();
-  const isSelf = !viewUserId || viewUserId === user?.id;
 
-  const [profile, setProfile] = useState<any>(null);
-  const [notifPrefs, setNotifPrefs] = useState<any>(null);
+  const role = user?.role;
+  const tz = getUserTimezone(user);
+  const isFounder = role === 'founder';
+  const canEditProfile = Boolean(user) && !isFounder && user!.status === 'active';
+
+  const [profile, setProfile] = useState<ProfileMeOut | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<NotificationPreferencesOut | null>(null);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
+  const [prefsBusy, setPrefsBusy] = useState<string | null>(null);
+
   const [editing, setEditing] = useState(false);
   const [headline, setHeadline] = useState('');
   const [bio, setBio] = useState('');
-  const [skillsText, setSkillsText] = useState('');
-  const [newInternRole, setNewInternRole] = useState('');
-  const [newInternOrg, setNewInternOrg] = useState('');
-  const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [skills, setSkills] = useState('');
+  const [certs, setCerts] = useState('');
+  const [exp, setExp] = useState('');
+  const [interns, setInterns] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [avatarTick, setAvatarTick] = useState(0);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+
+  const flash = (ok: boolean, text: string) => {
+    setBanner({ ok, text });
+    setTimeout(() => setBanner(null), 3500);
+  };
+
+  const hydrate = (p: ProfileMeOut) => {
+    setHeadline(p.headline || '');
+    setBio(p.bio || '');
+    setSkills(toLines(p.skills || []));
+    setCerts(toLines(p.certifications || []));
+    setExp(toLines(p.experience || []));
+    setInterns(toLines(p.internships || []));
+  };
 
   const load = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setLoadError(null);
     try {
-      const data = await apiRequest(isSelf ? '/api/profiles/me' : `/api/profiles/${viewUserId}`);
-      setProfile(data);
-      const sp = data.student_profile || data.faculty_profile;
-      setHeadline(sp?.headline || '');
-      setBio(sp?.bio || '');
-      setSkillsText((data.student_profile?.skills || []).join(', '));
-      if (isSelf) {
-        const np = await apiRequest('/api/notifications/preferences');
-        setNotifPrefs(np);
+      if (!isFounder) {
+        const p = await festsSocialApi.getMyProfile();
+        setProfile(p);
+        hydrate(p);
       }
-    } catch {}
-  }, [isSelf, viewUserId]);
+      try {
+        setPrefs(await notificationsApi.getPreferences());
+        setPrefsError(null);
+      } catch (e: any) {
+        setPrefsError(e?.message || 'Could not load notification preferences.');
+      }
+    } catch (e: any) {
+      setLoadError(
+        e instanceof ApiError && e.isNetworkError
+          ? 'You appear to be offline. Profile details need a connection.'
+          : e?.message || 'Could not load your profile.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [user, isFounder]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   const saveProfile = async () => {
-    const skills = skillsText
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const body: any = { headline, bio };
-    if (profile?.student_profile) {
-      body.skills = skills;
-      if (newInternRole.trim() && newInternOrg.trim()) {
-        body.internships = [
-          ...(profile.student_profile.internships || []),
-          { role: newInternRole.trim(), company: newInternOrg.trim(), period: '2026' },
-        ];
-      }
+    setSaving(true);
+    try {
+      await festsSocialApi.updateMyProfile({
+        headline: headline.trim().slice(0, 160),
+        bio: bio.trim().slice(0, 2000),
+        skills: fromLines(skills).slice(0, 30),
+        certifications: fromLines(certs).slice(0, 30),
+        experience: fromLines(exp).slice(0, 30),
+        internships: role === 'college_admin' ? [] : fromLines(interns).slice(0, 30),
+      });
+      const fresh = await festsSocialApi.getMyProfile();
+      setProfile(fresh);
+      hydrate(fresh);
+      setEditing(false);
+      flash(true, 'Profile updated.');
+    } catch (e: any) {
+      flash(false, e?.message || 'Could not save your profile.');
+    } finally {
+      setSaving(false);
     }
-    const updated = await apiRequest('/api/profiles/me', { method: 'PATCH', body });
-    setProfile(updated);
-    setNewInternRole('');
-    setNewInternOrg('');
-    setEditing(false);
-    setSavedBanner('Profile updated!');
-    setTimeout(() => setSavedBanner(null), 2500);
   };
 
-  const togglePref = async (key: string, val: boolean) => {
-    const next = { ...notifPrefs, [key]: val };
-    setNotifPrefs(next);
-    await apiRequest('/api/notifications/preferences', { method: 'PUT', body: next });
+  const changeAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      const f = await pickLocalFile({
+        acceptWeb: 'image/jpeg,image/png,image/webp',
+        mimeTypesNative: ['image/jpeg', 'image/png', 'image/webp'],
+      });
+      if (!f) return;
+      if (typeof f.size === 'number' && f.size > IMAGE_UPLOAD_RULE.maxBytes) {
+        flash(false, 'Image is larger than the 10 MB limit.');
+        return;
+      }
+      await festsSocialApi.uploadMyAvatar(f);
+      const fresh = await festsSocialApi.getMyProfile();
+      setProfile(fresh);
+      setAvatarTick((n) => n + 1); // forces AuthImage refetch past any cache
+      flash(true, 'Profile photo updated. Your college ID photo was not changed.');
+    } catch (e: any) {
+      const msg =
+        e instanceof ApiError && e.status === 401
+          ? 'Your session expired. Please sign in again.'
+          : e instanceof ApiError && e.status === 403
+            ? 'Your account is not allowed to change the photo right now.'
+            : e?.message || 'Photo upload failed.';
+      flash(false, msg);
+    } finally {
+      setAvatarBusy(false);
+    }
   };
 
-  const content = !profile ? (
-    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.bg }}>
-      <ActivityIndicator size="large" color={theme.primary} />
+  const togglePref = async (key: keyof NotificationPreferencesOut, val: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    const next = { ...prefs, [key]: val }; // PUT requires all five keys
+    setPrefs(next);
+    setPrefsBusy(key);
+    try {
+      setPrefs(await notificationsApi.updatePreferences(next));
+      setPrefsError(null);
+    } catch (e: any) {
+      setPrefs(prev);
+      setPrefsError(e?.message || 'Could not save that preference.');
+    } finally {
+      setPrefsBusy(null);
+    }
+  };
+
+  const statusInfo = user ? STATUS_COPY[user.status] : null;
+
+  const field = (label: string, value: string, set: (v: string) => void, hint: string, max: number, multiline = true) => (
+    <View style={{ gap: 4 }}>
+      <Text style={{ color: theme.textMuted, fontSize: 11.5, fontWeight: '800' }}>
+        {label} <Text style={{ fontWeight: '600' }}>({hint})</Text>
+      </Text>
+      <TextInput
+        value={value}
+        onChangeText={set}
+        maxLength={max}
+        multiline={multiline}
+        placeholderTextColor={theme.textMuted}
+        style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated, minHeight: multiline ? 64 : undefined }]}
+      />
     </View>
-  ) : (
+  );
+
+  const content = !user ? null : (
     <ScrollView style={{ flex: 1, backgroundColor: theme.bg }} contentContainerStyle={styles.container}>
-      {onCloseModal && (
-        <TouchableOpacity onPress={onCloseModal} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
-          <Ionicons name="arrow-back" size={22} color={theme.text} />
-          <Text style={{ color: theme.text, fontWeight: '800', fontSize: 15 }}>Back</Text>
-        </TouchableOpacity>
+      {offlineMode && (
+        <Text style={{ color: theme.warning, fontWeight: '800', fontSize: 12 }}>
+          Offline mode — editing is disabled until you reconnect.
+        </Text>
+      )}
+      {banner && (
+        <Text style={{ color: banner.ok ? theme.success : theme.danger, fontWeight: '800' }}>{banner.text}</Text>
       )}
 
-      {/* LinkedIn-Style Header Banner Card */}
       <View style={[styles.heroCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
         <View style={[styles.coverBand, { backgroundColor: theme.primary }]} />
         <View style={styles.avatarRow}>
-          <View style={[styles.bigAvatar, { backgroundColor: theme.bgElevated, borderColor: theme.card }]}>
-            <Text style={{ fontSize: 28, fontWeight: '900', color: theme.primary }}>
-              {(profile.name || 'U').slice(0, 1).toUpperCase()}
-            </Text>
-          </View>
-          {isSelf && (
-            <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity
+            disabled={!canEditProfile || avatarBusy || offlineMode || profile?.can_replace_avatar === false}
+            onPress={changeAvatar}
+            style={[styles.bigAvatar, { backgroundColor: theme.bgElevated, borderColor: theme.card }]}
+          >
+            {profile?.has_avatar ? (
+              <AuthImage
+                path={festsSocialApi.getAvatarPath(user.id)}
+                cacheKey={`avatar-${avatarTick}`}
+                style={{ width: 64, height: 64, borderRadius: 32 }}
+              />
+            ) : (
+              <Text style={{ fontSize: 28, fontWeight: '900', color: theme.primary }}>
+                {(user.name || 'U').slice(0, 1).toUpperCase()}
+              </Text>
+            )}
+            {avatarBusy && (
+              <View style={styles.avatarBusy}>
+                <ActivityIndicator color="#FFF" />
+              </View>
+            )}
+          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {canEditProfile && !offlineMode && (
               <TouchableOpacity
-                onPress={() => setEditing((v) => !v)}
+                onPress={() => {
+                  if (editing && profile) hydrate(profile);
+                  setEditing((v) => !v);
+                }}
                 style={[styles.pillBtn, { backgroundColor: theme.primarySoft }]}
               >
                 <Ionicons name="create-outline" size={16} color={theme.primary} />
-                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>
-                  {editing ? 'Cancel' : 'Edit Profile'}
-                </Text>
+                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>{editing ? 'Cancel' : 'Edit Profile'}</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={toggleTheme} style={[styles.pillBtn, { backgroundColor: theme.primarySoft }]}>
-                <Ionicons name={theme.isDark ? 'sunny' : 'moon'} size={16} color={theme.accent} />
-              </TouchableOpacity>
-            </View>
-          )}
+            )}
+            <TouchableOpacity onPress={toggleTheme} style={[styles.pillBtn, { backgroundColor: theme.primarySoft }]}>
+              <Ionicons name={theme.isDark ? 'sunny' : 'moon'} size={16} color={theme.accent} />
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={{ paddingHorizontal: 18, paddingBottom: 18 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Text style={{ fontSize: 22, fontWeight: '900', color: theme.text }}>{profile.name}</Text>
-            {profile.verification_status === 'verified' && (
-              <Ionicons name="checkmark-circle" size={18} color="#059669" />
-            )}
-          </View>
+          <Text style={{ fontSize: 22, fontWeight: '900', color: theme.text }}>{user.name}</Text>
           <Text style={{ fontSize: 13.5, fontWeight: '700', color: theme.primary, marginTop: 2 }}>
-            {profile.student_profile?.headline ||
-              profile.faculty_profile?.headline ||
-              (profile.student_profile
-                ? `${profile.student_profile.stream} · Batch ${profile.student_profile.batch}`
-                : `${profile.faculty_profile?.designation || ''} · ${profile.faculty_profile?.department || ''}`)}
+            {profile?.headline ||
+              (user.student_profile
+                ? `${user.student_profile.stream} · Batch ${user.student_profile.batch}`
+                : user.faculty_profile
+                  ? `${user.faculty_profile.designation} · ${user.faculty_profile.department}`
+                  : ROLE_LABEL[user.role])}
           </Text>
           <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-            {profile.college_name} · {profile.email}
-            {profile.student_profile?.reg_number ? ` · Reg ${profile.student_profile.reg_number}` : ''}
-            {profile.student_profile?.class_section ? ` · ${profile.student_profile.class_section}` : ''}
+            {user.college?.name ? `${user.college.name} · ` : ''}
+            {user.email}
           </Text>
-          {(profile.student_profile?.bio || profile.faculty_profile?.bio) && !editing && (
-            <Text style={{ color: theme.text, fontSize: 13.5, marginTop: 10, lineHeight: 20 }}>
-              {profile.student_profile?.bio || profile.faculty_profile?.bio}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+            <View style={[styles.badge, { backgroundColor: theme.primarySoft }]}>
+              <Text style={{ color: theme.primary, fontWeight: '900', fontSize: 11 }}>
+                {ROLE_LABEL[user.role] || user.role}
+                {user.is_college_admin && user.role !== 'college_admin' ? ' · Admin' : ''}
+              </Text>
+            </View>
+            {statusInfo && (
+              <View style={[styles.badge, { backgroundColor: statusInfo.color + '22' }]}>
+                <Text style={{ color: statusInfo.color, fontWeight: '900', fontSize: 11 }}>{statusInfo.label}</Text>
+              </View>
+            )}
+          </View>
+          {statusInfo && user.status !== 'active' && (
+            <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 8 }}>
+              {user.status === 'disabled' && user.disabled_reason ? `${statusInfo.note} Reason: ${user.disabled_reason}` : statusInfo.note}
+            </Text>
+          )}
+          {user.student_profile && (
+            <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 8 }}>
+              Reg {user.student_profile.reg_number} · Grad {user.student_profile.grad_year}
+              {user.student_profile.class_section ? ` · ${user.student_profile.class_section}` : ''}
+            </Text>
+          )}
+          <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 4 }}>
+            Member since {formatCollegeTime(user.created_at, tz, 'date')}
+          </Text>
+          {profile?.id_photo_locked && (
+            <Text style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 4 }}>
+              Your college ID photo is locked and private. This profile photo is separate.
             </Text>
           )}
 
-          {savedBanner && <Text style={{ color: '#059669', fontWeight: '800', marginTop: 8 }}>{savedBanner}</Text>}
+          {profile?.bio && !editing ? (
+            <Text style={{ color: theme.text, fontSize: 13.5, marginTop: 10, lineHeight: 20 }}>{profile.bio}</Text>
+          ) : null}
 
-          {editing && isSelf && (
+          {editing && canEditProfile && (
             <View style={{ gap: 10, marginTop: 12 }}>
-              <TextInput
-                value={headline}
-                onChangeText={setHeadline}
-                placeholder="Headline (e.g. AI & Full-Stack Builder)"
-                placeholderTextColor={theme.textMuted}
-                style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-              />
-              <TextInput
-                value={bio}
-                onChangeText={setBio}
-                placeholder="About / Bio"
-                multiline
-                placeholderTextColor={theme.textMuted}
-                style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated, minHeight: 70 }]}
-              />
-              {profile.student_profile && (
-                <>
-                  <TextInput
-                    value={skillsText}
-                    onChangeText={setSkillsText}
-                    placeholder="Skills (comma-separated: Python, React Native, Figma)"
-                    placeholderTextColor={theme.textMuted}
-                    style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                  />
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TextInput
-                      value={newInternRole}
-                      onChangeText={setNewInternRole}
-                      placeholder="Add Internship Role"
-                      placeholderTextColor={theme.textMuted}
-                      style={[styles.input, { flex: 1, color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                    />
-                    <TextInput
-                      value={newInternOrg}
-                      onChangeText={setNewInternOrg}
-                      placeholder="Company"
-                      placeholderTextColor={theme.textMuted}
-                      style={[styles.input, { flex: 1, color: theme.text, borderColor: theme.border, backgroundColor: theme.bgElevated }]}
-                    />
-                  </View>
-                </>
-              )}
-              <TouchableOpacity style={[styles.saveBtn, { backgroundColor: theme.primary }]} onPress={saveProfile}>
-                <Text style={{ color: '#FFF', fontWeight: '800' }}>Save Profile Changes</Text>
+              {field('Headline', headline, setHeadline, 'max 160 chars', 160, false)}
+              {field('About', bio, setBio, 'max 2000 chars', 2000)}
+              {field('Skills', skills, setSkills, 'one per line, up to 30', 400)}
+              {field('Certifications', certs, setCerts, 'one per line, up to 30', 1500)}
+              {field('Experience', exp, setExp, 'one per line, up to 30', 1500)}
+              {role !== 'college_admin' && field('Internships', interns, setInterns, 'one per line, up to 30', 1500)}
+              <TouchableOpacity
+                disabled={saving}
+                style={[styles.saveBtn, { backgroundColor: theme.primary, opacity: saving ? 0.6 : 1 }]}
+                onPress={saveProfile}
+              >
+                {saving ? <ActivityIndicator color="#FFF" /> : <Text style={{ color: '#FFF', fontWeight: '800' }}>Save Profile Changes</Text>}
               </TouchableOpacity>
             </View>
           )}
+          {!canEditProfile && !isFounder && (
+            <Text style={{ color: theme.textMuted, fontSize: 12, marginTop: 10 }}>
+              Profile editing unlocks once your account is active.
+            </Text>
+          )}
         </View>
       </View>
 
-      {/* Skills */}
-      {profile.student_profile?.skills?.length > 0 && (
-        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-          <Text style={[styles.secHead, { color: theme.text }]}>Skills</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {profile.student_profile.skills.map((s: string) => (
-              <View key={s} style={[styles.skillPill, { backgroundColor: theme.primarySoft }]}>
-                <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>{s}</Text>
+      {loading && !profile && !isFounder && <ActivityIndicator color={theme.primary} />}
+      {loadError && (
+        <LiquidGlassCard isDark={theme.isDark} radius={16} contentStyle={{ padding: 12, gap: 6 }}>
+          <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12.5 }}>{loadError}</Text>
+          <TouchableOpacity onPress={load}>
+            <Text style={{ color: theme.primary, fontWeight: '900' }}>Retry</Text>
+          </TouchableOpacity>
+        </LiquidGlassCard>
+      )}
+
+      {profile && (
+        <>
+          {[
+            { t: 'Skills', v: profile.skills, icon: '🛠' },
+            { t: 'Experience', v: profile.experience, icon: '🚀' },
+            ...(role !== 'college_admin' ? [{ t: 'Internships', v: profile.internships, icon: '💼' }] : []),
+            { t: 'Certifications', v: profile.certifications, icon: '🏅' },
+          ]
+            .filter((s) => s.v && s.v.length > 0)
+            .map((s) => (
+              <View key={s.t} style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 6 }]}>
+                <Text style={[styles.secHead, { color: theme.text }]}>{s.t}</Text>
+                {s.t === 'Skills' ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {s.v.map((x, i) => (
+                      <View key={`${x}-${i}`} style={[styles.skillPill, { backgroundColor: theme.primarySoft }]}>
+                        <Text style={{ color: theme.primary, fontWeight: '800', fontSize: 12 }}>{x}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  s.v.map((x, i) => (
+                    <Text key={`${x}-${i}`} style={{ color: theme.text, fontSize: 13 }}>
+                      {s.icon} {x}
+                    </Text>
+                  ))
+                )}
               </View>
             ))}
+
+          <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
+            <Text style={[styles.secHead, { color: theme.text }]}>Campus Roles &amp; Participation</Text>
+            <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>
+              Events attended (confirmed): {profile.events_participated}
+            </Text>
+            {profile.active_appointments.map((a) => (
+              <Text key={a.id} style={{ color: theme.text, fontSize: 13 }}>
+                🏛 {a.position} <Text style={{ color: theme.textMuted }}>({a.status})</Text>
+              </Text>
+            ))}
+            {profile.club_positions.map((r) => (
+              <Text key={`${r.club_id}-${r.role}`} style={{ color: theme.text, fontSize: 13 }}>
+                🎫 {r.club_name} — <Text style={{ fontWeight: '800', color: theme.primary }}>{r.custom_title || r.role.replace(/_/g, ' ')}</Text>
+              </Text>
+            ))}
+            {profile.vertical_memberships.map((v) => (
+              <Text key={v.vertical_id} style={{ color: theme.text, fontSize: 13 }}>
+                🧩 {v.club_name} · {v.vertical_name} — <Text style={{ fontWeight: '800' }}>{v.position}</Text>
+              </Text>
+            ))}
+            {profile.active_appointments.length === 0 &&
+              profile.club_positions.length === 0 &&
+              profile.vertical_memberships.length === 0 && (
+                <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>No current club roles or appointments.</Text>
+              )}
+            {(profile.historical_club_positions.length > 0 ||
+              profile.historical_vertical_memberships.length > 0 ||
+              profile.historical_appointments.length > 0) && (
+              <View style={{ marginTop: 6, gap: 4 }}>
+                <Text style={{ color: theme.textMuted, fontWeight: '800', fontSize: 11.5 }}>HISTORY</Text>
+                {profile.historical_club_positions.map((h, i) => (
+                  <Text key={`hc${i}`} style={{ color: theme.textMuted, fontSize: 12 }}>
+                    {h.club_name} — {h.custom_title || h.role.replace(/_/g, ' ')}
+                    {h.removed_at ? ` · ended ${formatCollegeTime(h.removed_at, tz, 'date')}` : ''}
+                  </Text>
+                ))}
+                {profile.historical_vertical_memberships.map((h, i) => (
+                  <Text key={`hv${i}`} style={{ color: theme.textMuted, fontSize: 12 }}>
+                    {h.club_name} · {h.vertical_name} — {h.position} ({h.status})
+                  </Text>
+                ))}
+                {profile.historical_appointments.map((h) => (
+                  <Text key={h.id} style={{ color: theme.textMuted, fontSize: 12 }}>
+                    {h.position} ({h.status})
+                  </Text>
+                ))}
+              </View>
+            )}
           </View>
-        </View>
+        </>
       )}
-
-      {/* Internships, Experience & Certifications */}
-      {profile.student_profile && (
-        <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 10 }]}>
-          <Text style={[styles.secHead, { color: theme.text }]}>Experience, Internships & Certifications</Text>
-          {(profile.student_profile.internships || []).map((x: any, idx: number) => (
-            <Text key={`i${idx}`} style={{ color: theme.text, fontSize: 13 }}>
-              💼 {x.role} at {x.company} ({x.period})
-            </Text>
-          ))}
-          {(profile.student_profile.experience || []).map((x: any, idx: number) => (
-            <Text key={`e${idx}`} style={{ color: theme.text, fontSize: 13 }}>
-              🚀 {x.role} — {x.org} ({x.period})
-            </Text>
-          ))}
-          {(profile.student_profile.certifications || []).map((x: any, idx: number) => (
-            <Text key={`c${idx}`} style={{ color: theme.textMuted, fontSize: 12.5 }}>
-              🏅 {x.title} · {x.issuer} ({x.year})
-            </Text>
-          ))}
-        </View>
-      )}
-
-      {/* Campus Clubs & Verified Event Participation */}
-      <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border, gap: 8 }]}>
-        <Text style={[styles.secHead, { color: theme.text }]}>Campus Clubs & Participation</Text>
-        {(profile.club_roles || []).map((r: any) => (
-          <Text key={r.club_id} style={{ color: theme.text, fontSize: 13 }}>
-            🎫 {r.club_name} — <Text style={{ fontWeight: '800', color: theme.primary }}>{r.custom_title || r.role}</Text>
-          </Text>
-        ))}
-        {(profile.participation || []).map((p: any) => (
-          <Text key={p.event_id} style={{ color: theme.textMuted, fontSize: 12.5 }}>
-            🎡 {p.event_title} {p.attended ? '· Verified Attendance ✓' : '· Registered'}
-          </Text>
-        ))}
-      </View>
 
       {/* Global 3D Graphics Engine & Appearance Settings (HIGH / ULTRA + Independent PCF + Gyro + Spatial Audio) */}
-      {isSelf && (
+      {(
         <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 12 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <View>
@@ -381,41 +569,35 @@ export const ProfileScreen: React.FC<{ viewUserId?: string | null; onCloseModal?
         </LiquidGlassCard>
       )}
 
-      {/* Notification & Reminder Settings + Logout (Self only) */}
-      {isSelf && notifPrefs && (
-        <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 10 }}>
-          <Text style={[styles.secHead, { color: theme.text }]}>Notification & Reminder Settings</Text>
-          {[
-            { k: 'email_critical_enabled', l: 'Email for critical alerts (payment, cancel, waitlist)' },
-            { k: 'reminder_24h', l: '24-hour event reminders' },
-            { k: 'reminder_1h', l: '1-hour event reminders' },
-            { k: 'deadline_reminders', l: 'Registration deadline & key date reminders' },
-          ].map((row) => (
+      <LiquidGlassCard isDark={theme.isDark} radius={24} contentStyle={{ padding: 16, gap: 10 }}>
+        <Text style={[styles.secHead, { color: theme.text }]}>Notification Preferences</Text>
+        {prefs ? (
+          PREF_ROWS.map((row) => (
             <View key={row.k} style={styles.switchRow}>
               <Text style={{ color: theme.text, fontSize: 13, flex: 1 }}>{row.l}</Text>
-              <Switch value={Boolean(notifPrefs[row.k])} onValueChange={(v) => togglePref(row.k, v)} />
+              <Switch
+                value={Boolean(prefs[row.k])}
+                disabled={prefsBusy !== null || offlineMode}
+                onValueChange={(v) => togglePref(row.k, v)}
+              />
             </View>
-          ))}
+          ))
+        ) : (
+          <Text style={{ color: theme.textMuted, fontSize: 12.5 }}>{prefsError || 'Loading preferences…'}</Text>
+        )}
+        {prefs && prefsError && <Text style={{ color: theme.danger, fontWeight: '800', fontSize: 12 }}>{prefsError}</Text>}
 
-          <TouchableOpacity
-            onPress={logout}
-            style={[styles.logoutBtn, { borderColor: theme.danger, marginTop: 10 }]}
-          >
-            <Ionicons name="log-out-outline" size={18} color={theme.danger} />
-            <Text style={{ color: theme.danger, fontWeight: '900' }}>Log Out of CampusLine</Text>
-          </TouchableOpacity>
-        </LiquidGlassCard>
-      )}
+        <TouchableOpacity
+          onPress={logout}
+          style={[styles.logoutBtn, { borderColor: theme.danger, marginTop: 10 }]}
+        >
+          <Ionicons name="log-out-outline" size={18} color={theme.danger} />
+          <Text style={{ color: theme.danger, fontWeight: '900' }}>Log Out of CampusLine</Text>
+        </TouchableOpacity>
+      </LiquidGlassCard>
     </ScrollView>
   );
 
-  if (onCloseModal) {
-    return (
-      <Modal visible={Boolean(viewUserId)} animationType="slide" onRequestClose={onCloseModal}>
-        {content}
-      </Modal>
-    );
-  }
   return content;
 };
 
@@ -424,8 +606,10 @@ const styles = StyleSheet.create({
   heroCard: { borderRadius: 26, borderWidth: 1.2, overflow: 'hidden', shadowColor: '#020617', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 20, elevation: 8 },
   coverBand: { height: 84 },
   avatarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', paddingHorizontal: 18, marginTop: -36, marginBottom: 10 },
-  bigAvatar: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, alignItems: 'center', justifyContent: 'center', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 },
+  bigAvatar: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 },
+  avatarBusy: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(2,6,23,0.5)', alignItems: 'center', justifyContent: 'center' },
   pillBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 999 },
+  badge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   sectionCard: { borderRadius: 22, padding: 16, borderWidth: 1, shadowColor: '#020617', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.12, shadowRadius: 14, elevation: 5 },
   secHead: { fontSize: 16, fontWeight: '900', marginBottom: 6 },
   skillPill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },

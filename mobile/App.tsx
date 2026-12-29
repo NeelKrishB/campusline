@@ -205,7 +205,7 @@ const MainShell: React.FC = () => {
           />
         )}
         {activeTab === 'calendar' && (
-          <CalendarScreen onOpenEvent={(id) => setOpenEventId(id)} refreshTick={refreshTick} />
+          <CalendarScreen onOpenEvent={(id) => setOpenEventId(id)} onOpenFests={() => setShowFests(true)} refreshTick={refreshTick} />
         )}
         {activeTab === 'wallet' && user.role === 'student' && (
           <WalletScreen refreshTick={refreshTick} />
